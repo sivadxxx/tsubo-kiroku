@@ -6,7 +6,7 @@ import { firebaseConfig } from './config.js';
 import * as ms from './monshin.js';
 import { makePdf } from './pdf.js';
 
-const VERSION = '1.15';
+const VERSION = '1.16';
 // 最初から入れておく症状（問診票のチェック項目）。「リスト」でいつでも足せる・消せる
 const SEED_SYMPTOMS = ['肩こり', '首のこり', '頭痛', 'めまい', 'ほてり', '目の疲れ', '動悸', '息切れ', '鼻づまり', '倦怠感', '背中の痛み', '腕の痛み', '腰痛', '胃痛', '腹痛', '便秘', '下痢', '生理痛', '股関節痛', '膝痛', '足の痛み', '足のむくみ', '足の痺れ', '冷え性', '不眠'];
 const SIDES = [{ v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'B', label: '両' }, { v: '', label: '中' }];
@@ -1035,14 +1035,14 @@ function editItem(kind, x, usedCount) {
       h('label', { class: 'check' }, off, '使わない（選ぶ画面に出さない。過去の記録と統計には残ります）'),
       usedCount ? h('p', { class: 'sub' }, `記録で ${usedCount}回 使われているので、削除はできません。名前を変えると、過去の記録の表示も変わります。`)
         : h('button', { class: 'btn danger small', style: 'align-self:flex-start', onclick: async () => { await del(kind, x.id); dlg.close(); } }, '削除'),
-      kind === 'symptoms' && db.symptoms.size > 1 ? h('button', { class: 'btn small', style: 'align-self:flex-start', onclick: () => pickMerge(x, usedCount, () => dlg.close()) }, 'ほかの症状にまとめる') : null,
+      kind !== 'staff' && db[kind].size > 1 ? h('button', { class: 'btn small', style: 'align-self:flex-start', onclick: () => pickMerge(kind, x, usedCount, () => dlg.close()) }, `ほかの${LIST_WORD[kind]}にまとめる`) : null,
     ],
     footer: [h('button', { class: 'btn', onclick: () => dlg.close() }, 'やめる'), h('button', { class: 'btn primary', onclick: async () => {
       const t = name.value.trim();
       if (!t) { toast('名前を入れてください'); return; }
       const same = [...db[kind].values()].find(o => o.name === t && o.id !== x.id);
-      // 症状は、すでにある名前に変えようとしたら、その症状にまとめるかを聞く
-      if (same && kind === 'symptoms') { if (await confirmDialog(`「${t}」はすでにあります。\n${mergeNote(x, same, usedCount)}`, 'まとめる') && await mergeSymptom(x, same)) dlg.close(); return; }
+      // ツボと症状は、すでにある名前に変えようとしたら、そちらにまとめるかを聞く
+      if (same && kind !== 'staff') { if (await confirmDialog(`「${t}」はすでにあります。\n${mergeNote(x, same, usedCount)}`, 'まとめる') && await mergeItem(kind, x, same)) dlg.close(); return; }
       if (same) { toast(`「${t}」はすでにあります`); return; }
       Object.assign(x, { name: t, archived: off.checked }, isT ? { yomi: yomi.value.trim(), group: group.value.trim() } : {});
       if (isS) setStaffPlaces(x, [...sel]);
@@ -1051,34 +1051,51 @@ function editItem(kind, x, usedCount) {
     onClose: render,
   });
 }
-// 症状を1つにまとめる（例：「〜 右」「〜 左」を「〜」に）
+// ツボ・症状を1つにまとめる（例：症状の「〜 右」「〜 左」を「〜」に。同じツボを別の名前で登録していたとき）
 const mergeNote = (from, to, usedCount) => `「${from.name}」を「${to.name}」にまとめます。\n\n` + (usedCount ? `「${from.name}」の記録（${usedCount}回）は「${to.name}」の記録になり、` : '') + `「${from.name}」はリストから消えます。元には戻せません。`;
-function pickMerge(from, usedCount, onDone) {
-  const others = [...db.symptoms.values()].filter(s => s.id !== from.id).sort((a, b) => (a.archived - b.archived) || byOrder(byCreated)(a, b));
-  const sel = h('select', null, others.map(s => h('option', { value: s.id }, s.name + (s.archived ? '（使わない）' : ''))));
+function pickMerge(kind, from, usedCount, onDone) {
+  const word = LIST_WORD[kind];
+  const others = [...db[kind].values()].filter(o => o.id !== from.id).sort((a, b) => (a.archived - b.archived) || (kind === 'tsubo' ? tsuboOrder : byOrder(byCreated))(a, b));
+  const sel = h('select', null, others.map(o => h('option', { value: o.id }, o.name + (o.archived ? '（使わない）' : ''))));
   const dlg = openDialog({
-    title: '症状をまとめる',
+    title: `${word}をまとめる`,
     body: [
-      h('p', { class: 'sub' }, `「${from.name}」を、ほかの症状にまとめます。` + (usedCount ? `「${from.name}」の記録（${usedCount}回）は、まとめる先の症状の記録になります。` : '') + `「${from.name}」はリストから消えます。`),
+      h('p', { class: 'sub' }, `「${from.name}」を、ほかの${word}にまとめます。` + (usedCount ? `「${from.name}」の記録（${usedCount}回）は、まとめる先の${word}の記録になります。` : '') + `「${from.name}」はリストから消えます。`),
       h('label', { class: 'f' }, 'まとめる先', sel),
     ],
     footer: [h('button', { class: 'btn', onclick: () => dlg.close() }, 'やめる'), h('button', { class: 'btn primary', onclick: async () => {
-      const to = db.symptoms.get(sel.value);
+      const to = db[kind].get(sel.value);
       if (!to || !await confirmDialog(mergeNote(from, to, usedCount), 'まとめる')) return;
-      if (await mergeSymptom(from, to)) { dlg.close(); onDone(); }
+      if (await mergeItem(kind, from, to)) { dlg.close(); onDone(); }
     } }, 'まとめる')],
   });
 }
-// from を選んだ来院の記録を to に付け替えてから、from をリストから消す
-async function mergeSymptom(from, to) {
-  const now = Date.now(), next = [];
-  for (const v of db.visits.values()) {
-    if (!v.symptoms.includes(from.id) && !v.rows.some(r => r.symptomId === from.id)) continue;
-    next.push({ ...v, symptoms: [...new Set(v.symptoms.map(s => (s === from.id ? to.id : s)))], rows: v.rows.map(r => (r.symptomId === from.id ? { ...r, symptomId: to.id } : r)), updated: now });
+// 来院の記録の中の from を to に付け替えたものを返す（from を使っていない来院は null）
+function mergedVisit(kind, v, from, to) {
+  if (kind === 'symptoms') {
+    if (!v.symptoms.includes(from) && !v.rows.some(r => r.symptomId === from)) return null;
+    return { ...v, symptoms: [...new Set(v.symptoms.map(s => (s === from ? to : s)))], rows: v.rows.map(r => (r.symptomId === from ? { ...r, symptomId: to } : r)) };
   }
+  if (!v.rows.some(r => r.tsuboId === from)) return null;
+  // ツボ：同じ来院に、まとめる先のツボの同じ側の行がもうあれば、1行にする（ねらい・効果は、入っているほうを残す）。
+  // どちらにも入っていて食い違うときは、記録をなくさないように2行のままにする
+  const rows = [];
+  for (const r0 of v.rows) {
+    const r = r0.tsuboId === from ? { ...r0, tsuboId: to } : r0;
+    const i = r.tsuboId === to ? rows.findIndex(x => x.tsuboId === to && (x.side || '') === (r.side || '')) : -1;
+    const x = rows[i];
+    if (x && (x.effect == null || r.effect == null || x.effect === r.effect) && (!x.aim || !r.aim || x.aim === r.aim)) rows[i] = { ...x, effect: x.effect == null ? (r.effect == null ? null : r.effect) : x.effect, aim: x.aim || r.aim || '' };
+    else rows.push(r);
+  }
+  return { ...v, rows };
+}
+// from を使った来院の記録を to に付け替えてから、from をリストから消す
+async function mergeItem(kind, from, to) {
+  const now = Date.now(), next = [];
+  for (const v of db.visits.values()) { const m = mergedVisit(kind, v, from.id, to.id); if (m) next.push({ ...m, updated: now }); }
   try { await store.putMany({ visits: next }); } catch (e) { console.error(e); toast('まとめられませんでした。もう一度お試しください'); return false; }
   for (const v of next) db.visits.set(v.id, v);
-  await del('symptoms', from.id);
+  await del(kind, from.id);
   toast(`「${from.name}」を「${to.name}」にまとめました`);
   return true;
 }
