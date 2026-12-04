@@ -52,7 +52,7 @@ export async function mockFetch(url, init = {}) {
     const body = JSON.parse(init.body);
     if (!body.model || !body.instructions || !body.input) return json(400, { error: { message: 'bad request' } });
     const lines = (body.input.split('――― ここから会話の文字起こし ―――\n')[1] || '').split('\n').filter(l => l.startsWith('話者')).length;
-    const text = `【主訴】\n・右の肩のこり。夕方に頭痛\n【いつから・経過】\n・一週間ほど前から\n【悪くなるとき／楽になるとき】\n・お風呂に入ると少し楽\n【これまでの病気・けが・薬】\n・頭痛のときに市販の痛み止め\n【生活（睡眠・食事・仕事・運動・ストレス）】\n・一日中パソコンの仕事\n・寝つきが悪い\n【患者さんの言葉で気になったもの】\n・「夜もなかなか寝つけなくて」\n【次回たしかめたいこと】\n・頭痛の回数（にせの AI：${body.model}・会話 ${lines}行から作成）`;
+    const text = `■ 右肩のこりと頭痛の経過とセルフケア\n肩まわりをゆるめ、夕方の頭痛と寝つきの改善を目指す\n【主訴】\n・右の肩のこり：一週間ほど前から。夕方に頭痛が出る\n【経過と現在の状態】\n・こりの変化：前回より軽いが、まだ右を向くとつっぱる\n・頭痛：夕方に週3回ほど。前回より回数は減った\n【悪くなる要因】\n・長いパソコン作業：一日中座りきりで、肩が上がった姿勢になる\n・冷え：冷房の風が当たると強くなる\n【楽になるとき】\n・お風呂に入ると少し楽\n【施術者の見立てと施術】\n・首から肩甲骨のまわり：いちばん硬い右の肩甲骨の内側を中心に施術\n・頭痛との関係：首のうしろがゆるむと、頭痛も出にくくなる見込み\n【これまでの病気・けが・薬】\n・頭痛のときに市販の痛み止め\n【生活】\n・仕事：一日中パソコンの仕事\n・睡眠：寝つきが悪い\n【セルフケア】\n・肩を回す体操：1時間に1回、席を立って10回\n・お風呂：湯船に10分つかる\n【次回の予定】\n・来週の同じ曜日：10：00 の枠で経過を確かめる\n【患者さんの言葉で気になったもの】\n・「夜もなかなか寝つけなくて」\n【やること】\n・患者さん：体操とお風呂を続け、頭痛の回数を数えておく\n・施術者：次回、頭痛の回数と寝つきを確かめる（にせの AI：${body.model}・会話 ${lines}行から作成）`;
     return json(200, { id: 'resp_mock', object: 'response', status: 'completed', model: body.model, output: [{ type: 'reasoning', id: 'rs_1', summary: [] }, { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] }] });
   }
   return json(404, { error: { message: 'not found' } });

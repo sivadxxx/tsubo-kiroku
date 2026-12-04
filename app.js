@@ -6,7 +6,7 @@ import { firebaseConfig } from './config.js';
 import * as ms from './monshin.js';
 import { makePdf } from './pdf.js';
 
-const VERSION = '1.17';
+const VERSION = '1.19';
 // 最初から入れておく症状（問診票のチェック項目）。「リスト」でいつでも足せる・消せる
 const SEED_SYMPTOMS = ['肩こり', '首のこり', '頭痛', 'めまい', 'ほてり', '目の疲れ', '動悸', '息切れ', '鼻づまり', '倦怠感', '背中の痛み', '腕の痛み', '腰痛', '胃痛', '腹痛', '便秘', '下痢', '生理痛', '股関節痛', '膝痛', '足の痛み', '足のむくみ', '足の痺れ', '冷え性', '不眠'];
 const SIDES = [{ v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'B', label: '両' }, { v: '', label: '中' }];
@@ -520,7 +520,8 @@ const urlParams = new URLSearchParams(location.search);
 const isMock = ['localhost', '127.0.0.1'].includes(location.hostname) && urlParams.has('mock');      // 動作確認用（にせの AI・にせのマイク）
 // iPad のホーム画面アプリは、左上にウインドウのボタンが重なる（よける幅を教えてくれる仕組みが無い）。自分で見分けて、上のバーを右へよける
 // 見分け方：ホーム画面から開いている・指でさわる端末・iPhone ではない（iPad は自分を Mac と名のることがあるので、名前では決めない）
-const isIpadApp = ((navigator.standalone === true || matchMedia('(display-mode: standalone)').matches)
+const isHomeApp = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;      // ホーム画面に置いたアプリとして開いている
+const isIpadApp = (isHomeApp
   && navigator.maxTouchPoints > 1 && !/iPhone|iPod|Android/.test(navigator.userAgent))
   || (isMock && urlParams.has('ipadwin'));      // ?mock&ipadwin は動作確認用
 document.documentElement.classList.toggle('ipad-win', isIpadApp);
@@ -680,7 +681,9 @@ function talkCard(v, p, n) {
     ms.rec.gaps.length ? h('p', { style: 'color:var(--danger)' }, `録音が止まっていた時間があります（合計 ${gapLen(ms.rec.gaps.reduce((n, g) => n + g.sec, 0))}）。その間の話は入っていません。`) : null,
     h('button', { class: 'btn small danger', style: 'align-self:flex-start', onclick: cancelTalk }, '取り消す'),
     h('p', { class: 'sub' }, '録音中も、ツボ選びなどの入力や、ほかの画面への移動ができます。'),
-    h('p', { class: 'sub' }, 'ツボ記録を画面から隠すと、録音が止まります。細くしてでも、出したままにしてください。'));
+    // ホーム画面のアプリは、隠すとマイクを止められる。Safari で開いているときは、隠しても録音が続く（利用者の iPad で確かめた）
+    h('p', { class: 'sub' }, isHomeApp || isIpadApp ? 'ツボ記録を画面から隠すと、録音が止まります。細くしてでも、出したままにしてください（Safari で開いて使うと、隠しても録音が続きます）。'
+      : 'ほかのアプリを前に出しても、録音は続きます。このタブは閉じないでください。もし止まっていたときは、戻ったときに知らせます。'));
   else if (job) out.push(h('p', { class: 'talk-busy' }, job.step === 'tr' ? `文字にしています…（${job.i}/${job.n}）` : 'まとめています…'), h('p', { class: 'sub' }, 'このあいだも、ほかの入力ができます。'));
   else if (pend.n) out.push(
     h('p', null, `まだ文字にしていない録音があります（${pend.n}本・${pend.ms < 60000 ? '1分未満' : `約${Math.round(pend.ms / 60000)}分`}）`),
