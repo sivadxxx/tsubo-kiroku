@@ -6,7 +6,7 @@ import { firebaseConfig } from './config.js';
 import * as ms from './monshin.js';
 import { makePdf } from './pdf.js';
 
-const VERSION = '1.16';
+const VERSION = '1.17';
 // 最初から入れておく症状（問診票のチェック項目）。「リスト」でいつでも足せる・消せる
 const SEED_SYMPTOMS = ['肩こり', '首のこり', '頭痛', 'めまい', 'ほてり', '目の疲れ', '動悸', '息切れ', '鼻づまり', '倦怠感', '背中の痛み', '腕の痛み', '腰痛', '胃痛', '腹痛', '便秘', '下痢', '生理痛', '股関節痛', '膝痛', '足の痛み', '足のむくみ', '足の痺れ', '冷え性', '不眠'];
 const SIDES = [{ v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'B', label: '両' }, { v: '', label: '中' }];
@@ -561,7 +561,7 @@ async function dropClips(visitId) {
 // 録音の状態が変わった（区切りを保存した・途中で止まった など）
 function recChanged(e) {
   if (e.error === 'save') toast('録音を保存できませんでした。端末の空きを確かめてください');
-  if (e.gap) toast(`隠していた ${gapLen(e.gap.sec)} は、録音が止まっていました`);
+  if (e.gap) toast(e.revived ? `マイクをつなぎ直しました。${gapLen(e.gap.sec)} は、録音が止まっていました` : `隠していた ${gapLen(e.gap.sec)} は、録音が止まっていました`);
   if (e.stopped) {
     const t = e.stopped.why === 'ended' ? 'マイクが止まったため、録音を終えました。そこまでの分は残してあります。' : '録音が途中で止まりました。そこまでの分は残してあります。';
     talkNote.set(e.stopped.visitId, t); toast(t);
@@ -676,8 +676,8 @@ function talkCard(v, p, n) {
   if (here) out.push(
     h('div', { class: 'rec-now' }, h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), '録音中', h('span', { 'data-rec-time': '' }, mmss(ms.elapsed()))),
     h('button', { class: 'btn primary big', onclick: () => stopTalk(v.id) }, '■ 止めてまとめる'),
-    ms.rec.stuck ? h('p', { style: 'color:var(--danger)' }, 'マイクが止まっています。録音を止めて、もう一度始めてください。') : null,
-    ms.rec.gaps.length ? h('p', { style: 'color:var(--danger)' }, `画面から隠していたあいだ、録音が止まっていました（合計 ${gapLen(ms.rec.gaps.reduce((n, g) => n + g.sec, 0))}）。その間の話は入っていません。`) : null,
+    ms.rec.lost || ms.rec.stuck ? h('p', { style: 'color:var(--danger)' }, 'マイクが止まったので、つなぎ直しています…（しばらく待ってもこのままのときは、録音を止めて、もう一度始めてください）') : null,
+    ms.rec.gaps.length ? h('p', { style: 'color:var(--danger)' }, `録音が止まっていた時間があります（合計 ${gapLen(ms.rec.gaps.reduce((n, g) => n + g.sec, 0))}）。その間の話は入っていません。`) : null,
     h('button', { class: 'btn small danger', style: 'align-self:flex-start', onclick: cancelTalk }, '取り消す'),
     h('p', { class: 'sub' }, '録音中も、ツボ選びなどの入力や、ほかの画面への移動ができます。'),
     h('p', { class: 'sub' }, 'ツボ記録を画面から隠すと、録音が止まります。細くしてでも、出したままにしてください。'));

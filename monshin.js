@@ -213,11 +213,13 @@ export const hasClips = visitId => [...index.values()].some(c => c.visitId === v
 /* ---------- 録音 ---------- */
 // 録音の状態は、ここで持つ（画面は描き直されるので、DOM には置かない）。一度に録音できるのは1つの来院だけ
 // gaps：今回の録音で、音が録れていなかったあいだ（{ at: 始まった時刻 ms, sec: 秒 }）。gapOpen：いま録れていない。
-// stuck：画面に戻って5秒たっても、マイクが止まったまま（画面で、録音のやり直しをすすめる）
-export const rec = { visitId: null, startedAt: 0, seq: 0, saving: 0, gaps: [], gapOpen: false, stuck: false };
+// stuck：画面に戻って5秒たっても、マイクが止まったまま。lost：マイクが切れて、つなぎ直しているところ（どちらも、下の「マイクのつなぎ直し」が取り直す）
+export const rec = { visitId: null, startedAt: 0, seq: 0, saving: 0, gaps: [], gapOpen: false, stuck: false, lost: false };
 let stream = null, mr = null, segTimer = null, wake = null, fakeCtx = null, onChange = () => {}, segMs = SEGMENT_SEC * 1000, stopping = null, mimeType = '';
 // 録れていないあいだを見つけるための状態（下の「録れていないあいだ」）
 let beat = null, lastTick = 0, lastHidden = false, visibleSince = 0, gapStart = 0, curGaps = [], carry = [], lastClip = null, fakeMuted = false, canSleep = false;
+// マイクのつなぎ直しのための状態（下の「マイクのつなぎ直し」）
+let dead = false, lostWhy = '', reviving = false, nextRevive = 0, reviveTries = 0, lastSwap = 0, flaps = 0, revivedNow = false, micFake = false, fakeFails = 0;
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 export const isRecording = id => !!rec.visitId && (id == null || rec.visitId === id);
 export const elapsed = () => (rec.visitId ? Date.now() - rec.startedAt : 0);
@@ -238,7 +240,7 @@ document.addEventListener('visibilitychange', () => { if (rec.visitId && documen
 // ・1秒ごとの見回り。前の見回りから15秒以上あいていて、そのとき画面が隠れていた（か、隠れたところから戻った）なら、ページが止まっていたとみなす
 // 見回りのほうは、指でさわる端末（iPad・iPhone）だけで使う。パソコンのブラウザは、隠れたタブの見回りを遅らせるだけで、録音は続いているため。
 // 2つが重なっても、1回隠していたあいだは1つにまとめる（始まりは早いほうにする）。3秒に満たないものは数えない。
-const muted = () => fakeMuted || (stream ? stream.getAudioTracks().some(t => t.muted) : false);
+const muted = () => fakeMuted || dead || (stream ? stream.getAudioTracks().some(t => t.muted) : false);
 // 録れていないあいだは、それが終わった1本に入れる（区切りをまたいでも切らないので、1回隠していたあいだは1行になり、秒数も二重にならない）
 function addGap(start, end) {
   if (end - start < 3000) return null;
@@ -259,11 +261,73 @@ function check(back = false) {
   const stuck = !!gapStart && !!visibleSince && now - visibleSince > 5000;
   const changed = rec.gapOpen !== !!gapStart || rec.stuck !== stuck;
   rec.gapOpen = !!gapStart; rec.stuck = stuck;
-  if (closed) onChange({ gap: closed });
+  const revived = revivedNow; revivedNow = false;
+  if (closed) onChange({ gap: closed, revived });
   else if (changed) onChange({});
+  // マイクが切れたまま・止まったままなら、画面に出ているあいだ、取り直しをためす
+  if ((dead || stuck) && !hidden && now >= nextRevive) revive();
 }
-const onVis = () => check(document.visibilityState === 'visible');
+const onVis = () => {
+  const back = document.visibilityState === 'visible';
+  if (back) { reviveTries = 0; nextRevive = 0; }      // 戻ってきたら、すぐに取り直しをためす
+  check(back);
+};
 const onMute = () => check();
+/* ---------- マイクのつなぎ直し ---------- */
+// iPad では、アプリを隠しているうちにマイクが切られる（track が ended になる）ことがある。そこで録音を終えてしまわずに、
+// そこまでを1本として保存し、マイクを取り直して、同じ録音の続きとして録る。切れていたあいだは「録れていないあいだ」に入る。
+// ・切れたとき（lost）：画面に出ているあいだ、2秒おきに5回までためす。だめなら、録音を終える（そこまでの分は残る）
+// ・止まったまま（stuck：画面に戻っても muted のまま）：10秒おきに取り直す。取れなければ、いまの流れのまま待つ
+// ・隠れているあいだはマイクをもらえないので、ためさない。戻ったとき（onVis）に、数え直してすぐためす
+const micWant = { audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } };
+function getMic() {
+  if (fakeFails > 0) { fakeFails--; return Promise.reject(new Error('fake')); }      // 動作確認用：取り直しの失敗
+  const ask = navigator.mediaDevices.getUserMedia(micWant);
+  if (!micFake) return ask;
+  // 動作確認の画面では、マイクの許可の問い合わせが返ってこないことがあるので、少し待ってあきらめ、にせの音にする
+  return Promise.race([ask, new Promise((res, rej) => setTimeout(() => rej(new Error('timeout')), 2000))]).catch(() => fakeStream());
+}
+const stopTracks = s => { for (const t of s.getTracks()) { t.onended = null; t.onmute = null; t.onunmute = null; t.stop(); } };
+function watch(s) {
+  for (const t of s.getAudioTracks()) { t.onended = () => { if (s === stream) lost('ended'); }; t.onmute = onMute; t.onunmute = onMute; }
+}
+// マイクが切れた（ended）か、レコーダーが壊れた（broken）
+function lost(why) {
+  if (!rec.visitId || stopping || dead) return;
+  const now = Date.now();
+  // つないだそばから切れるのをくり返すときは、あきらめる
+  if (now - lastSwap < 5000) { if (++flaps >= 3) { finish(why); return; } } else flaps = 0;
+  dead = true; lostWhy = why; reviveTries = 0; nextRevive = 0; rec.lost = true;
+  clearTimeout(segTimer);
+  const old = mr; mr = null;
+  if (old && old.state !== 'inactive') { try { old.stop(); } catch (e) {} }      // そこまでを1本として保存する
+  onChange({});
+  check();           // 「録れていないあいだ」を開き、画面に出ていれば、すぐ取り直しをためす
+}
+async function revive() {
+  if (!rec.visitId || stopping || reviving) return;
+  reviving = true;
+  let s = null, late = false;
+  const ask = getMic();
+  ask.then(x => { if (late) stopTracks(x); }, () => {});
+  // 答えが返ってこないときは、15秒であきらめる（あとから届いたマイクは、すぐ放す）
+  try { s = await Promise.race([ask, new Promise((res, rej) => setTimeout(() => rej(new Error('timeout')), 15000))]); } catch (e) { late = true; }
+  reviving = false;
+  nextRevive = Date.now() + (dead ? 2000 : 10000);
+  if (!rec.visitId || stopping) { if (s) stopTracks(s); return; }
+  if (!s) { if (dead && ++reviveTries >= 5) finish(lostWhy || 'ended'); return; }
+  // 新しいマイクに替えて、続きを録る（前のレコーダーが動いていれば止めて、そこまでを1本にする）
+  const oldStream = stream, oldMr = mr;
+  stream = s; dead = false; rec.lost = false; reviveTries = 0; lastSwap = Date.now();
+  watch(s);
+  try { startOne(); } catch (e) { console.error(e); if (oldStream) stopTracks(oldStream); finish('broken'); return; }
+  if (oldMr && oldMr.state !== 'inactive') { try { oldMr.stop(); } catch (e) {} }
+  if (oldStream) stopTracks(oldStream);
+  revivedNow = true;
+  check();
+  onChange({});
+}
+
 // 録音を止めるときに、開いたままのあいだを、いま閉じる（最後の1本に入る）
 function closeOpenGap() {
   if (gapStart) addGap(gapStart, Date.now());
@@ -293,7 +357,7 @@ function startOne() {
       .finally(() => { rec.saving--; onChange({}); });
     saves.push(p);
   };
-  r.onerror = () => finish('broken');
+  r.onerror = () => { if (mr === r) lost('broken'); };
   r.start();             // 細かく区切らず、止めたときに1本のファイルとして受け取る
   mr = r;
   clearTimeout(segTimer);
@@ -311,6 +375,7 @@ function rotate() {
 // 動作確認用：マイクのない環境で、にせの音（ピーという音）の流れを作る。
 // 音を鳴らす装置のない環境では AudioContext の時計が進まず、何も録れないので、使えるときは音のデータを直に流す部品を使う
 function fakeStream() {
+  if (fakeCtx) { fakeCtx.close().catch(() => {}); fakeCtx = null; }
   if (typeof MediaStreamTrackGenerator === 'function' && typeof AudioData === 'function') {
     const gen = new MediaStreamTrackGenerator({ kind: 'audio' }), w = gen.writable.getWriter();
     const rate = 48000, n = 480;
@@ -339,20 +404,15 @@ export async function startRec(visitId, opts = {}) {
   if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('unsupported');
   onChange = opts.onChange || (() => {});
   segMs = Math.max(2, Number(opts.segSec) || SEGMENT_SEC) * 1000;
-  try {
-    const ask = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-    // 動作確認の画面では、マイクの許可の問い合わせが返ってこないことがあるので、少し待ってあきらめる
-    stream = await (opts.fakeMic ? Promise.race([ask, new Promise((res, rej) => setTimeout(() => rej(new Error('timeout')), 2000))]) : ask);
-  } catch (e) {
-    if (!opts.fakeMic) throw e;
-    stream = fakeStream();
-  }
+  micFake = !!opts.fakeMic; fakeFails = 0;
+  stream = await getMic();
   mimeType = pickMime();
   rec.visitId = visitId; rec.startedAt = Date.now(); rec.seq = 0; saves = [];
-  rec.gaps = []; rec.gapOpen = false; rec.stuck = false;
+  rec.gaps = []; rec.gapOpen = false; rec.stuck = false; rec.lost = false;
+  dead = false; lostWhy = ''; reviving = false; nextRevive = 0; reviveTries = 0; lastSwap = 0; flaps = 0; revivedNow = false;
   gapStart = 0; carry = []; lastClip = null; fakeMuted = false; canSleep = navigator.maxTouchPoints > 1 || !!opts.fakeMic;
   lastTick = Date.now(); lastHidden = document.visibilityState === 'hidden'; visibleSince = lastHidden ? 0 : lastTick;
-  for (const t of stream.getAudioTracks()) { t.onended = () => finish('ended'); t.onmute = onMute; t.onunmute = onMute; }
+  watch(stream);
   document.addEventListener('visibilitychange', onVis);
   beat = setInterval(() => check(), 1000);
   // 動作確認用（?mock のにせのマイクのときだけ）：N 秒のあいだマイクが止まっていたことにする。open を付けると、止まったままにする
@@ -361,6 +421,8 @@ export async function startRec(visitId, opts = {}) {
     if (gapStart) gapStart = Math.min(gapStart, Date.now() - (Number(sec) || 0) * 1000);
     if (!open) { fakeMuted = false; check(); }
   };
+  // 動作確認用（同じく ?mock のときだけ）：マイクが切れたことにする。fails を渡すと、その回数だけ取り直しに失敗する
+  if (opts.fakeMic) window.__recEnd = (fails = 0) => { fakeFails = Number(fails) || 0; lost('ended'); };
   try { startOne(); } catch (e) { cleanup(); throw e; }
   keepAwake();
   onChange({});
@@ -369,9 +431,9 @@ function cleanup() {
   clearTimeout(segTimer); segTimer = null;
   clearInterval(beat); beat = null;
   document.removeEventListener('visibilitychange', onVis);
-  delete window.__recGap;
-  fakeMuted = false;
-  if (stream) for (const t of stream.getTracks()) { t.onended = null; t.onmute = null; t.onunmute = null; t.stop(); }
+  delete window.__recGap; delete window.__recEnd;
+  fakeMuted = false; dead = false; fakeFails = 0;
+  if (stream) stopTracks(stream);
   stream = null; mr = null;
   if (fakeCtx) { fakeCtx.close().catch(() => {}); fakeCtx = null; }
   if (wake) { wake.release().catch(() => {}); wake = null; }
@@ -398,7 +460,7 @@ async function finish(why) {
       try { await putClip(lastClip); } catch (e) { console.error(e); }
     }
     carry = []; gapStart = 0;
-    rec.visitId = null; rec.startedAt = 0; rec.gapOpen = false; rec.stuck = false;
+    rec.visitId = null; rec.startedAt = 0; rec.gapOpen = false; rec.stuck = false; rec.lost = false;
     stopping = null;
     const out = { visitId, startedAt, why };
     onChange(why ? { stopped: out } : {});
