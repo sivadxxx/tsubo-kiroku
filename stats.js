@@ -14,20 +14,21 @@ export function flatten(visits, from) {
   for (const v of visits) {
     if (from && v.date < from) continue;
     for (const r of v.rows || []) {
-      out.push({ date: v.date, patientId: v.patientId, visitId: v.id, symptomId: r.symptomId || null, tsuboId: r.tsuboId, side: r.side || '', aim: r.aim || '', effect: r.effect == null ? null : r.effect });
+      out.push({ date: v.date, patientId: v.patientId, visitId: v.id, symptomId: r.symptomId || null, tsuboId: r.tsuboId, side: r.side || '', aim: r.aim || '', effect: r.effect == null ? null : r.effect, pio: !!r.pio });
     }
   }
   return out;
 }
 
-// keyFn でまとめて、使った回数・効果の内訳・効いた回数・効いた割合・患者の人数を出す
+// keyFn でまとめて、使った回数・効果の内訳・効いた回数・効いた割合・患者の人数・パイオネックス（置き鍼）もした回数を出す
 export function aggregate(rows, keyFn) {
   const m = new Map();
   for (const r of rows) {
     const k = keyFn(r);
     let a = m.get(k);
-    if (!a) { a = { key: k, used: 0, evaluated: 0, counts: [0, 0, 0, 0], good: 0, patients: new Set() }; m.set(k, a); }
+    if (!a) { a = { key: k, used: 0, evaluated: 0, counts: [0, 0, 0, 0], good: 0, pio: 0, patients: new Set() }; m.set(k, a); }
     a.used++;
+    if (r.pio) a.pio++;
     a.patients.add(r.patientId);
     if (r.effect != null) { a.evaluated++; a.counts[r.effect]++; if (r.effect >= 2) a.good++; }
   }

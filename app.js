@@ -6,7 +6,7 @@ import { firebaseConfig } from './config.js';
 import * as ms from './monshin.js';
 import { makePdf } from './pdf.js';
 
-const VERSION = '1.19';
+const VERSION = '1.20';
 // 最初から入れておく症状（問診票のチェック項目）。「リスト」でいつでも足せる・消せる
 const SEED_SYMPTOMS = ['肩こり', '首のこり', '頭痛', 'めまい', 'ほてり', '目の疲れ', '動悸', '息切れ', '鼻づまり', '倦怠感', '背中の痛み', '腕の痛み', '腰痛', '胃痛', '腹痛', '便秘', '下痢', '生理痛', '股関節痛', '膝痛', '足の痛み', '足のむくみ', '足の痺れ', '冷え性', '不眠'];
 const SIDES = [{ v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'B', label: '両' }, { v: '', label: '中' }];
@@ -381,7 +381,7 @@ function viewPatient(id) {
     vs.length ? h('ul', { class: 'list' }, vs.map((v, i) => h('li', null, h('button', { class: 'item', onclick: () => go('#/v/' + v.id) },
       h('span', { class: 'ttl' }, fmtDate(v.date), h('small', null, `${i + 1}回目` + (db.staff.has(v.staffId) ? `・担当 ${staffName(v.staffId)}` : '')), v.symptoms.map(s => h('span', { class: 'tag' }, symptomName(s))),
         v.talk ? h('span', { class: 'tag talk' }, '問診') : ms.hasClips(v.id) ? h('span', { class: 'tag talk' }, '未処理の録音') : null),
-      h('span', { class: 'marks' }, v.rows.length ? v.rows.map(r => h('span', null, tsuboName(r.tsuboId), sideLabel(r.side) === '中' ? '' : ' ' + sideLabel(r.side), r.effect != null ? [' ', h('b', null, effectMark(r.effect))] : '')) : h('span', { class: 'sub' }, 'ツボの記録なし')),
+      h('span', { class: 'marks' }, v.rows.length ? v.rows.map(r => h('span', null, tsuboName(r.tsuboId), sideLabel(r.side) === '中' ? '' : ' ' + sideLabel(r.side), r.pio ? [' ', h('span', { class: 'pio-mark', title: 'パイオネックス（置き鍼）' }, 'パ')] : '', r.effect != null ? [' ', h('b', null, effectMark(r.effect))] : '')) : h('span', { class: 'sub' }, 'ツボの記録なし')),
       v.memo ? h('span', { class: 'sub' }, v.memo) : null))).reverse())
       : h('p', { class: 'empty' }, 'まだ記録がありません。'),
   ];
@@ -475,8 +475,10 @@ function viewVisit(id) {
       h('span', { class: 'num' }, i + 1),
       h('span', { class: 'nm grow' }, tsuboName(r.tsuboId)),
       h('button', { class: 'btn side', 'aria-label': '左右を切り替える', onclick: () => { r.side = SIDES[(SIDES.findIndex(s => s.v === (r.side || '')) + 1) % SIDES.length].v; change(); } }, sideLabel(r.side)),
+      // パ：鍼のあとに、パイオネックス（円皮鍼・置き鍼）もした。押すたびに入・切（r.pio は、したときだけ true を持つ）
+      h('button', { class: 'btn pio', 'aria-pressed': String(!!r.pio), 'aria-label': 'パイオネックス（置き鍼）', title: 'パイオネックス（置き鍼）', onclick: () => { if (r.pio) delete r.pio; else r.pio = true; change(); } }, 'パ'),
       h('button', { class: 'btn icon', 'aria-label': 'このツボを消す', onclick: async () => {
-        if ((r.effect != null || r.aim) && !await confirmDialog(`${tsuboName(r.tsuboId)} の行を消します。`, '消す', true)) return;
+        if ((r.effect != null || r.aim || r.pio) && !await confirmDialog(`${tsuboName(r.tsuboId)} の行を消します。`, '消す', true)) return;
         v.rows.splice(v.rows.indexOf(r), 1); change();
       } }, '×')),
     multi ? h('select', { 'aria-label': 'どの症状に対して', onchange: e => { r.symptomId = e.target.value; save(); } }, v.symptoms.map(s => h('option', { value: s, selected: s === r.symptomId }, symptomName(s) + ' に対して'))) : null,
@@ -497,10 +499,11 @@ function viewVisit(id) {
       v.rows.map(rowEl),
       h('button', { class: 'btn primary big', onclick: () => pickTsubo(v) }, '＋ ツボを選ぶ'),
       !v.rows.length && prev && prev.rows.length ? h('button', { class: 'btn', onclick: () => {
-        v.rows = prev.rows.filter(r => db.tsubo.has(r.tsuboId)).map(r => ({ tsuboId: r.tsuboId, side: r.side, symptomId: r.symptomId, aim: r.aim || '', effect: null }));
+        v.rows = prev.rows.filter(r => db.tsubo.has(r.tsuboId)).map(r => ({ tsuboId: r.tsuboId, side: r.side, symptomId: r.symptomId, aim: r.aim || '', effect: null, ...(r.pio ? { pio: true } : {}) }));
         fixRows(v); change();
       } }, `前回（${fmtDate(prev.date)}）のツボを写す`) : null,
-      v.rows.length ? h('p', { class: 'sub' }, '効果：' + EFFECTS.map(e => `${e.mark} ${e.label}`).join('　')) : null),
+      v.rows.length ? h('p', { class: 'sub' }, '効果：' + EFFECTS.map(e => `${e.mark} ${e.label}`).join('　')) : null,
+      v.rows.length ? h('p', { class: 'sub' }, '「パ」：鍼のあとに、パイオネックス（置き鍼）もしたときに押します。') : null),
     h('div', { class: 'card' },
       h('h2', null, 'メモ'),
       h('textarea', { value: v.memo || '', placeholder: '気づいたこと（手書きのメモは GoodNotes へ）', oninput: e => { v.memo = e.target.value; saveSoon(); }, onchange: e => { v.memo = e.target.value; save(); } })),
@@ -820,7 +823,7 @@ function pickTsubo(v) {
   const toggle = async (t, side) => {
     const i = v.rows.findIndex(r => r.tsuboId === t.id && (r.side || '') === side);
     if (i < 0) v.rows.push({ tsuboId: t.id, side, symptomId: target, aim: '', effect: null });
-    else if (v.rows[i].effect != null || v.rows[i].aim) { toast('ねらい・効果が入っている行は、記録の画面で消してください'); return; }
+    else if (v.rows[i].effect != null || v.rows[i].aim || v.rows[i].pio) { toast('ねらい・効果・「パ」が入っている行は、記録の画面で消してください'); return; }
     else v.rows.splice(i, 1);
     await put('visits', v); draw();
   };
@@ -909,9 +912,9 @@ function viewStats() {
           h('button', { class: 'btn icon', 'aria-label': '前の期間', onclick: () => set('back', stats.back + 1) }, '‹'),
           h('div', { class: 'grow', style: 'text-align:center;font-variant-numeric:tabular-nums' }, range.label),
           h('button', { class: 'btn icon', 'aria-label': '次の期間', disabled: !stats.back, onclick: () => set('back', stats.back - 1) }, '›')) : null,
-        list.length ? [statLegend(), h('div', null, list.map((a, i) => statRow(list.findIndex(x => x.used === a.used) + 1, tsuboName(a.key), [h('b', null, a.used), '回'], a, list[0].used, `${a.patients}人`)))]
+        list.length ? [statLegend(), h('div', null, list.map((a, i) => statRow(list.findIndex(x => x.used === a.used) + 1, tsuboName(a.key), [h('b', null, a.used), '回'], a, list[0].used, `${a.patients}人` + (a.pio ? `・パ ${a.pio}回` : ''))))]
           : h('p', { class: 'empty' }, stats.place !== 'all' || stats.staff !== 'all' ? 'この条件に当てはまる記録がありません。' : range ? 'この期間の記録がありません。' : 'まだ記録がありません。施術を記録すると、ここにランキングが出ます。')),
-      list.length ? h('p', { class: 'sub' }, `使ったツボは ${list.length}種類、のべ ${rows.length}回です。回数は、記録の1行を1回と数えます（同じ日に左と右を別々に記録すると2回）。`) : null,
+      list.length ? h('p', { class: 'sub' }, `使ったツボは ${list.length}種類、のべ ${rows.length}回です。回数は、記録の1行を1回と数えます（同じ日に左と右を別々に記録すると2回）。「パ」は、そのうちパイオネックス（置き鍼）もした回数です。`) : null,
     ];
   }
   const period = h('select', { 'aria-label': '期間', onchange: e => set('period', e.target.value) }, [['all', '全期間'], ['3', '直近3か月'], ['12', '直近1年']].map(([val, l]) => h('option', { value: val, selected: stats.period === val }, l)));
@@ -1087,7 +1090,7 @@ function mergedVisit(kind, v, from, to) {
     const r = r0.tsuboId === from ? { ...r0, tsuboId: to } : r0;
     const i = r.tsuboId === to ? rows.findIndex(x => x.tsuboId === to && (x.side || '') === (r.side || '')) : -1;
     const x = rows[i];
-    if (x && (x.effect == null || r.effect == null || x.effect === r.effect) && (!x.aim || !r.aim || x.aim === r.aim)) rows[i] = { ...x, effect: x.effect == null ? (r.effect == null ? null : r.effect) : x.effect, aim: x.aim || r.aim || '' };
+    if (x && (x.effect == null || r.effect == null || x.effect === r.effect) && (!x.aim || !r.aim || x.aim === r.aim)) { rows[i] = { ...x, effect: x.effect == null ? (r.effect == null ? null : r.effect) : x.effect, aim: x.aim || r.aim || '' }; if (r.pio) rows[i].pio = true; }
     else rows.push(r);
   }
   return { ...v, rows };
@@ -1159,11 +1162,11 @@ function shareLater(file) {
 const stamp = () => today().replace(/-/g, '');
 function toCsv() {
   const q = s => '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"';
-  const lines = [['日付', '場所', '患者', '担当者', '回数', '症状', 'ツボ', '左右', 'ねらい', '効果'].map(q).join(',')];
+  const lines = [['日付', '場所', '患者', '担当者', '回数', '症状', 'ツボ', '左右', 'ねらい', '効果', '置き鍼'].map(q).join(',')];
   const idx = visitsByPatient();
   for (const v of [...db.visits.values()].sort(visitOrder)) {
     const p = db.patients.get(v.patientId), n = (idx.get(v.patientId) || []).indexOf(v) + 1;
-    for (const r of v.rows) lines.push([v.date, p ? db.places.get(placeOf(p)).name : '', p ? p.name || p.no || '' : '', db.staff.has(v.staffId) ? staffName(v.staffId) : '', n, r.symptomId ? symptomName(r.symptomId) : '', tsuboName(r.tsuboId), sideLabel(r.side) === '中' ? '' : sideLabel(r.side), r.aim || '', effectMark(r.effect)].map(q).join(','));
+    for (const r of v.rows) lines.push([v.date, p ? db.places.get(placeOf(p)).name : '', p ? p.name || p.no || '' : '', db.staff.has(v.staffId) ? staffName(v.staffId) : '', n, r.symptomId ? symptomName(r.symptomId) : '', tsuboName(r.tsuboId), sideLabel(r.side) === '中' ? '' : sideLabel(r.side), r.aim || '', effectMark(r.effect), r.pio ? 'パ' : ''].map(q).join(','));
   }
   return '﻿' + lines.join('\r\n');
 }
