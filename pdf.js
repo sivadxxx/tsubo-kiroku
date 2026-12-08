@@ -65,16 +65,28 @@ export function parseSummary(body) {
   return out;
 }
 
-// title：左上の小さな札（「問診のまとめ」）。meta：日付・患者などの小さな行。body：まとめの文
+// 問診のまとめだけの PDF。title：左上の小さな札（「問診のまとめ」）。meta：日付・患者などの小さな行。body：まとめの文
 // 1枚に収まらないときは、字と余白を少し小さくして、もう一度ためす（85% まで）。それでも収まらなければ、もとの大きさで2枚以上にする
-export async function makePdf({ title, meta = [], body }) {
+export function makePdf({ title, meta = [], body }) {
   const doc = parseSummary(body);
-  let pages = [];
-  for (const k of [1, 0.92, 0.85]) {
-    const p = render(doc, title, meta, k);
-    if (k === 1) pages = p;
-    if (p.length === 1) { pages = p; break; }
-  }
+  return finish(fit(k => render({ chip: title, meta, big: doc.title, lines: doc.sub ? [doc.sub] : [], doc }, k), [1, 0.92, 0.85], 1));
+}
+
+// 1日分の施術の記録の PDF（GoodNotes の、その患者のノートに足していく用）。上に問診のまとめとメモ、下に使ったツボの表。
+// big：大きく書く行（日付と何回目）。lines：その下の行（患者・担当者・症状）。summary：問診のまとめの文。memo：メモ。
+// rows：使ったツボ（{ name, side, pio, symptom, aim, effect }。symptom は、症状を分けて記録しているときだけ）。legend：表の下の説明
+// 1枚に収まるように 70% まで縮めてためし、だめなら 85% で2枚以上にする
+export function makeDayPdf({ title, meta = [], big, lines = [], summary, memo, rows = [], legend = '' }) {
+  const doc = parseSummary(summary);
+  return finish(fit(k => render({ chip: title, meta, big, lines, doc, docHead: true, memo, table: { rows, legend } }, k), [1, 0.92, 0.85, 0.78, 0.7], 0.85));
+}
+
+// 倍率を順にためして、1枚に収まった最初のものを返す。どれも収まらなければ、fallback の倍率のもの
+function fit(draw, scales, fallback) {
+  for (const k of scales) { const p = draw(k); if (p.length === 1) return p; }
+  return draw(fallback);
+}
+async function finish(pages) {
   pages.forEach((c, i) => {      // ページの番号（1枚だけのときは書かない）
     if (pages.length < 2) return;
     const x = c.getContext('2d');
@@ -89,11 +101,14 @@ export async function makePdf({ title, meta = [], body }) {
   return { blob: buildPdf(jpegs), pages: pages.length, canvases: pages };
 }
 
-// k：字と余白の倍率
-function render(doc, title, meta, k) {
+// 1つの PDF を描く。k：字と余白の倍率。
+// 上から順に：札と小さな行 → 大きな行（big）と、その下の行（lines）→ 注意書き → 問診のまとめ（色分けした枠を2列）→ メモ → 使ったツボの表
+function render({ chip, meta, big, lines, doc, docHead, memo, table }, k) {
   const S = n => Math.round(n * k);
   const PAD = S(22), CPAD = S(16), CGAP = S(10), GAP = S(20);     // 枠の内側の余白・カードの内側の余白・カードどうしのすきま・枠どうしのすきま
   const COL = (W - 2 * M - GAP) / 2;                               // 1列の幅
+  const FULL = W - 2 * M;
+  const bottom = H - M - S(40);
   const pages = [];
   let ctx, cols;
   const font = (size, bold) => { ctx.font = `${bold ? '600 ' : ''}${S(size)}px ${FONT}`; };
@@ -108,23 +123,37 @@ function render(doc, title, meta, k) {
   // 幅いっぱいの文を書いて、次の y を返す
   const para = (text, y, size, bold, color) => {
     font(size, bold); ctx.fillStyle = color;
-    for (const l of wrap(ctx, text, W - 2 * M)) { ctx.fillText(l, M, y); y += S(size * 1.5); }
+    for (const l of wrap(ctx, text, FULL)) { ctx.fillText(l, M, y); y += S(size * 1.5); }
     return y;
   };
   newPage();
-  // 頭：札・日付と患者・題・ひとこと・注意書き
+  // 頭：札・日付と患者・大きな行・その下の行・注意書き
   let y = M;
   font(22, true);
-  const chipW = ctx.measureText(title).width + S(36);
+  const chipW = ctx.measureText(chip).width + S(36);
   box(ctx, M, y, chipW, S(40), S(20), '#cfeaec');
-  ctx.fillStyle = '#1f5f68'; ctx.fillText(title, M + S(18), y + S(8));
+  ctx.fillStyle = '#1f5f68'; ctx.fillText(chip, M + S(18), y + S(8));
   font(24, false); ctx.fillStyle = '#555';
   ctx.fillText(meta.join('　'), M + chipW + S(18), y + S(6));
   y += S(58);
-  if (doc.title) y = para(doc.title, y, 44, true, '#111') + S(4);
-  if (doc.sub) y = para(doc.sub, y, 26, true, '#444') + S(4);
+  if (big) y = para(big, y, 44, true, '#111') + S(4);
+  for (const l of lines) y = para(l, y, 26, true, '#444') + S(4);
   for (const n of doc.notes) y = para(n, y, 22, false, '#b3261e') + S(2);
   y += S(14);
+  // 幅いっぱいの区切りの見出し（「問診のまとめ」「メモ」「使ったツボ」）。入らなければ次のページへ。need：見出しのあとに最低これだけは続けて置きたい高さ
+  const section = (label, y, need) => {
+    if (y + S(48) + need > bottom && y > M) { newPage(); y = M; }
+    font(26, true); ctx.fillStyle = '#1f5f68'; ctx.fillText(label, M, y);
+    ctx.fillStyle = '#cfeaec'; ctx.fillRect(M, y + S(38), FULL, S(3));
+    return y + S(54);
+  };
+  const hasDoc = doc.panels.length > 0 || (docHead && (doc.title || doc.sub));
+  if (docHead && hasDoc) {
+    y = section('問診のまとめ', y, S(120));
+    if (doc.title) y = para(doc.title, y, 30, true, '#111') + S(2);
+    if (doc.sub) y = para(doc.sub, y, 23, false, '#444') + S(2);
+    y += S(10);
+  }
   cols = [y, y];
 
   // 枠の中身の高さを先に測る
@@ -135,7 +164,6 @@ function render(doc, title, meta, k) {
     font(23, false); const text = wrap(ctx, it.text, TW);
     return { lead, text, h: CPAD * 2 + lead.length * LH1 + text.length * LH2 };
   };
-  const bottom = H - M - S(40);
   const queue = doc.panels.map(p => {
     font(28, true);
     return { head: wrap(ctx, p.head, COL - 2 * PAD - S(28)), tone: toneOf(p.head), quote: /言葉/.test(p.head), items: p.items.map(measure) };
@@ -174,6 +202,83 @@ function render(doc, title, meta, k) {
       cy += it.h + CGAP;
     }
     cols[c] = y0 + h + GAP;
+  }
+  y = Math.max(cols[0], cols[1]);
+
+  // メモ：幅いっぱいに、行ごとに流す（長ければ次のページへ続く）
+  if (memo && memo.trim()) {
+    y = section('メモ', y + (y > M ? S(6) : 0), S(40));
+    font(24, false);
+    for (const raw of memo.trim().split(/\r?\n/)) {
+      for (const l of raw.trim() ? wrap(ctx, raw.trimEnd(), FULL) : ['']) {
+        if (y + S(38) > bottom) { newPage(); y = M; font(24, false); }
+        ctx.fillStyle = '#222'; ctx.fillText(l, M, y); y += S(38);
+      }
+    }
+    y += S(16);
+  }
+
+  // 使ったツボの表：番号・ツボ（側と「パ」）・（症状）・ねらい・効果。行が次のページにまたがるときは、見出しの行を書き直す
+  if (table) {
+    const rows = table.rows, withSym = rows.some(r => r.symptom);
+    const cw = [S(60), S(300), withSym ? S(210) : 0, 0, S(110)];
+    cw[3] = FULL - cw[0] - cw[1] - cw[2] - cw[4];
+    const cx = [M]; for (let i = 0; i < 4; i++) cx.push(cx[i] + cw[i]);
+    const TP = S(12), TLH = S(34), HEADH = S(46);
+    const LINE = '#bdbdbd';
+    const cells = rows.map(r => {
+      font(25, true); const side = r.side ? ' ' + r.side : '';
+      const name = wrap(ctx, r.name + side, cw[1] - 2 * TP - (r.pio ? S(40) : 0));
+      font(23, false);
+      const sym = withSym ? wrap(ctx, r.symptom || '', cw[2] - 2 * TP) : [];
+      const aim = wrap(ctx, r.aim || '', cw[3] - 2 * TP);
+      return { r, name, sym, aim, h: Math.max(name.length, sym.length, aim.length, 1) * TLH + 2 * TP };
+    });
+    const headRow = y0 => {
+      ctx.fillStyle = '#f1efea'; ctx.fillRect(M, y0, FULL, HEADH);
+      font(22, true); ctx.fillStyle = '#333'; ctx.textAlign = 'center';
+      ['', 'ツボ', withSym ? '症状' : '', 'ねらい', '効果'].forEach((t, i) => { if (cw[i]) ctx.fillText(t, cx[i] + cw[i] / 2, y0 + S(10)); });
+      ctx.textAlign = 'left';
+      return y0 + HEADH;
+    };
+    const grid = (top, bot, ys) => {       // 外わくと、たて・よこの線
+      ctx.strokeStyle = LINE; ctx.lineWidth = 2;
+      ctx.strokeRect(M, top, FULL, bot - top);
+      ctx.beginPath();
+      for (let i = 1; i < 5; i++) if (cw[i]) { ctx.moveTo(cx[i], top); ctx.lineTo(cx[i], bot); }
+      for (const yy of ys) { ctx.moveTo(M, yy); ctx.lineTo(M + FULL, yy); }
+      ctx.stroke();
+    };
+    y = section('使ったツボ', y + (y > M ? S(6) : 0), HEADH + (cells[0] ? cells[0].h : S(60)));
+    if (!cells.length) { font(24, false); ctx.fillStyle = '#666'; ctx.fillText('ツボの記録はありません。', M, y); y += S(40); }
+    else {
+      let top = y, ys = [];
+      y = headRow(y); ys.push(y);
+      cells.forEach((c, i) => {
+        if (y + c.h > bottom) { ys.pop(); grid(top, y, ys); newPage(); y = M; top = y; ys = []; y = headRow(y); ys.push(y); }
+        font(22, false); ctx.fillStyle = '#666'; ctx.textAlign = 'center';
+        ctx.fillText(String(i + 1), cx[0] + cw[0] / 2, y + TP + S(3));
+        ctx.textAlign = 'left';
+        font(25, true); ctx.fillStyle = '#111';
+        c.name.forEach((l, j) => ctx.fillText(l, cx[1] + TP, y + TP + j * TLH));
+        if (c.r.pio) {           // 「パ」：パイオネックス（置き鍼）もした
+          const lw = ctx.measureText(c.name[c.name.length - 1]).width;
+          const bx = cx[1] + TP + lw + S(10), by = y + TP + (c.name.length - 1) * TLH + S(2);
+          box(ctx, bx, by, S(32), S(30), S(7), '#c0563c');
+          font(19, true); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText('パ', bx + S(16), by + S(4)); ctx.textAlign = 'left';
+        }
+        font(23, false); ctx.fillStyle = '#333';
+        c.sym.forEach((l, j) => ctx.fillText(l, cx[2] + TP, y + TP + S(2) + j * TLH));
+        c.aim.forEach((l, j) => ctx.fillText(l, cx[3] + TP, y + TP + S(2) + j * TLH));
+        font(30, true); ctx.fillStyle = '#111'; ctx.textAlign = 'center';
+        ctx.fillText(c.r.effect || '', cx[4] + cw[4] / 2, y + (c.h - S(38)) / 2);
+        ctx.textAlign = 'left';
+        y += c.h; ys.push(y);
+      });
+      ys.pop(); grid(top, y, ys);
+      y += S(12);
+    }
+    if (table.legend) { font(19, false); ctx.fillStyle = '#666'; for (const l of wrap(ctx, table.legend, FULL)) { if (y + S(28) > bottom) break; ctx.fillText(l, M, y); y += S(28); } }
   }
   return pages;
 }

@@ -4,9 +4,9 @@ import { EFFECTS, effectMark, flatten, aggregate, sortAgg } from './stats.js';
 import { createCloud, explain } from './cloud-firebase.js';
 import { firebaseConfig } from './config.js';
 import * as ms from './monshin.js';
-import { makePdf } from './pdf.js';
+import { makePdf, makeDayPdf } from './pdf.js';
 
-const VERSION = '1.20';
+const VERSION = '1.21';
 // 最初から入れておく症状（問診票のチェック項目）。「リスト」でいつでも足せる・消せる
 const SEED_SYMPTOMS = ['肩こり', '首のこり', '頭痛', 'めまい', 'ほてり', '目の疲れ', '動悸', '息切れ', '鼻づまり', '倦怠感', '背中の痛み', '腕の痛み', '腰痛', '胃痛', '腹痛', '便秘', '下痢', '生理痛', '股関節痛', '膝痛', '足の痛み', '足のむくみ', '足の痺れ', '冷え性', '不眠'];
 const SIDES = [{ v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'B', label: '両' }, { v: '', label: '中' }];
@@ -507,6 +507,13 @@ function viewVisit(id) {
     h('div', { class: 'card' },
       h('h2', null, 'メモ'),
       h('textarea', { value: v.memo || '', placeholder: '気づいたこと（手書きのメモは GoodNotes へ）', oninput: e => { v.memo = e.target.value; saveSoon(); }, onchange: e => { v.memo = e.target.value; save(); } })),
+    h('div', { class: 'card' },
+      h('h2', null, '今日の記録を PDF にする'),
+      h('p', { class: 'sub' }, '問診のまとめ・メモ・使ったツボを、1枚の PDF にします。GoodNotes で、その患者さんのノートに足していくと、続けて見られます。'),
+      h('button', { class: 'btn primary', onclick: async () => {
+        if (!v.rows.length && !(v.memo || '').trim() && !(v.talk && (v.talk.summary || '').trim())) { toast('まだ記録がありません'); return; }
+        await save(); sendDayPdf(v, p, n);
+      } }, '今日の記録を GoodNotes へ送る')),
     h('button', { class: 'btn danger small', style: 'align-self:flex-start', onclick: async () => {
       if (!await confirmDialog(`${fmtDate(v.date)} の記録を削除します。元に戻せません。`, '削除する', true)) return;
       await dropClips(v.id);
@@ -662,6 +669,22 @@ async function resummarize(id) {
   } catch (e) { console.error(`問診の録音：${e.code || ''}`); toast(ms.explainAi(e)); }
   finally { talkJobs.delete(id); refresh(); }
 }
+// 1日分の記録（問診のまとめ・メモ・使ったツボ）を1枚の PDF にして、GoodNotes へ送る。患者のノートに足していけるように、1日＝1つの PDF
+async function sendDayPdf(v, p, n) {
+  const multi = v.symptoms.length >= 2;
+  const rows = v.rows.map(r => ({ name: tsuboName(r.tsuboId), side: sideLabel(r.side) === '中' ? '' : sideLabel(r.side), pio: !!r.pio,
+    symptom: multi && r.symptomId ? symptomName(r.symptomId) : '', aim: r.aim || '', effect: effectMark(r.effect) }));
+  const who = [patientName(p), db.staff.has(v.staffId) ? `担当：${staffName(v.staffId)}` : ''].filter(Boolean).join('　');
+  const legend = '効果：' + EFFECTS.map(e => `${e.mark} ${e.label}`).join('　') + (rows.some(r => r.pio) ? '　／　パ：パイオネックス（置き鍼）もした' : '');
+  let pdf;
+  try {
+    pdf = await makeDayPdf({ title: '施術の記録', meta: [who], big: `${longDate(v.date)}　${n}回目`,
+      lines: v.symptoms.length ? ['症状：' + v.symptoms.map(symptomName).join('、')] : [],
+      summary: (v.talk && v.talk.summary) || '', memo: v.memo || '', rows, legend });
+  } catch (e) { console.error(e); toast('PDF を作れませんでした'); return; }
+  if (isMock) window.__lastPdf = pdf;         // 動作確認用
+  await saveFile(`施術記録_${v.date.replace(/-/g, '')}.pdf`, pdf.blob, 'application/pdf');
+}
 async function sendPdf(v, p, n) {
   const t = v.talk;
   if (!t || !(t.summary || '').trim()) { toast('まとめが空です'); return; }
@@ -708,7 +731,7 @@ function talkCard(v, p, n) {
       h('p', { class: 'sub' }, `まとめ（${hhmm(t.at)} 作成。直すと、そのまま保存されます）`),
       ta,
       h('div', { class: 'row wrap' },
-        h('button', { class: 'btn primary', onclick: () => sendPdf(v, p, n) }, 'GoodNotes へ送る'),
+        h('button', { class: 'btn primary', onclick: () => sendPdf(v, p, n) }, 'まとめだけ GoodNotes へ送る'),
         h('button', { class: 'btn', onclick: async () => {
           try { await navigator.clipboard.writeText(t.summary || ''); toast('まとめをコピーしました'); } catch (e) { toast('コピーできませんでした'); }
         } }, 'コピー'),
