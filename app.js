@@ -6,7 +6,7 @@ import { firebaseConfig } from './config.js';
 import * as ms from './monshin.js';
 import { makePdf, makeDayPdf } from './pdf.js';
 
-const VERSION = '1.21';
+const VERSION = '1.22';
 // 最初から入れておく症状（問診票のチェック項目）。「リスト」でいつでも足せる・消せる
 const SEED_SYMPTOMS = ['肩こり', '首のこり', '頭痛', 'めまい', 'ほてり', '目の疲れ', '動悸', '息切れ', '鼻づまり', '倦怠感', '背中の痛み', '腕の痛み', '腰痛', '胃痛', '腹痛', '便秘', '下痢', '生理痛', '股関節痛', '膝痛', '足の痛み', '足のむくみ', '足の痺れ', '冷え性', '不眠'];
 const SIDES = [{ v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'B', label: '両' }, { v: '', label: '中' }];
@@ -509,7 +509,7 @@ function viewVisit(id) {
       h('textarea', { value: v.memo || '', placeholder: '気づいたこと（手書きのメモは GoodNotes へ）', oninput: e => { v.memo = e.target.value; saveSoon(); }, onchange: e => { v.memo = e.target.value; save(); } })),
     h('div', { class: 'card' },
       h('h2', null, '今日の記録を PDF にする'),
-      h('p', { class: 'sub' }, '問診のまとめ・メモ・使ったツボを、1枚の PDF にします。GoodNotes で、その患者さんのノートに足していくと、続けて見られます。'),
+      h('p', { class: 'sub' }, '問診のまとめ・メモ・使ったツボを、1枚の PDF にします（下の空いたところには、手書き用の下線が入ります）。GoodNotes で、その患者さんのノートに足していくと、続けて見られます。'),
       h('button', { class: 'btn primary', onclick: async () => {
         if (!v.rows.length && !(v.memo || '').trim() && !(v.talk && (v.talk.summary || '').trim())) { toast('まだ記録がありません'); return; }
         await save(); sendDayPdf(v, p, n);

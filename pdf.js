@@ -69,23 +69,38 @@ export function parseSummary(body) {
 // 1枚に収まらないときは、字と余白を少し小さくして、もう一度ためす（85% まで）。それでも収まらなければ、もとの大きさで2枚以上にする
 export function makePdf({ title, meta = [], body }) {
   const doc = parseSummary(body);
-  return finish(fit(k => render({ chip: title, meta, big: doc.title, lines: doc.sub ? [doc.sub] : [], doc }, k), [1, 0.92, 0.85], 1));
+  const draw = k => render({ chip: title, meta, big: doc.title, lines: doc.sub ? [doc.sub] : [], doc }, k);
+  for (const k of [1, 0.92, 0.85]) { const p = draw(k); if (p.length === 1) return finish(p); drop(p); }
+  return finish(draw(1));
 }
 
 // 1日分の施術の記録の PDF（GoodNotes の、その患者のノートに足していく用）。上に問診のまとめとメモ、下に使ったツボの表。
 // big：大きく書く行（日付と何回目）。lines：その下の行（患者・担当者・症状）。summary：問診のまとめの文。memo：メモ。
 // rows：使ったツボ（{ name, side, pio, symptom, aim, effect }。symptom は、症状を分けて記録しているときだけ）。legend：表の下の説明
-// 1枚に収まるように 70% まで縮めてためし、だめなら 85% で2枚以上にする
+// 次の施術の前にさっと目を通すためのものなので、問診のまとめは、色分けした枠にせず、見出しと文を詰めて並べる（plain）。
+// 表の下の空いたところは、GoodNotes で手書きするための下線（RULE おき）で埋める。
+// できるだけ1枚にする：下線が5本以上残る倍率 → 3本以上 → 残らなくても1枚、の順にさがす（75% まで。それより小さいと読みにくい）。
+// どれでも1枚に収まらないときだけ、86% で2枚以上にする
+const RULE = 52;            // 手書き用の下線の間隔（px。およそ 9mm）
 export function makeDayPdf({ title, meta = [], big, lines = [], summary, memo, rows = [], legend = '' }) {
   const doc = parseSummary(summary);
-  return finish(fit(k => render({ chip: title, meta, big, lines, doc, docHead: true, memo, table: { rows, legend } }, k), [1, 0.92, 0.85, 0.78, 0.7], 0.85));
+  const made = new Map();
+  const at = k => {
+    if (!made.has(k)) made.set(k, render({ chip: title, meta, big, lines, doc, docHead: true, plain: true, memo, table: { rows, legend }, ruled: true }, k));
+    return made.get(k);
+  };
+  const scales = [1, 0.93, 0.86, 0.8, 0.75];
+  let best = null;
+  for (const need of [5, 3, 0]) {
+    const k = scales.find(k => at(k).length === 1 && at(k).ruled >= need);
+    if (k) { best = at(k); break; }
+  }
+  if (!best) best = at(0.86);
+  for (const p of made.values()) if (p !== best) drop(p);
+  return finish(best);
 }
-
-// 倍率を順にためして、1枚に収まった最初のものを返す。どれも収まらなければ、fallback の倍率のもの
-function fit(draw, scales, fallback) {
-  for (const k of scales) { const p = draw(k); if (p.length === 1) return p; }
-  return draw(fallback);
-}
+// 使わなかった下書きの canvas を手放す（iPad の Safari は、canvas に使える量が少ない）
+function drop(pages) { for (const c of pages) c.width = c.height = 0; }
 async function finish(pages) {
   pages.forEach((c, i) => {      // ページの番号（1枚だけのときは書かない）
     if (pages.length < 2) return;
@@ -102,8 +117,10 @@ async function finish(pages) {
 }
 
 // 1つの PDF を描く。k：字と余白の倍率。
-// 上から順に：札と小さな行 → 大きな行（big）と、その下の行（lines）→ 注意書き → 問診のまとめ（色分けした枠を2列）→ メモ → 使ったツボの表
-function render({ chip, meta, big, lines, doc, docHead, memo, table }, k) {
+// 上から順に：札と小さな行 → 大きな行（big）と、その下の行（lines）→ 注意書き → 問診のまとめ（色分けした枠を2列。plain なら詰めた行）→ メモ → 使ったツボの表
+// plain：問診のまとめを、色分けした枠にせず、「見出し｜箇条を続けた文」の行にして詰める。
+// ruled：最後のページの空いたところに、手書き用の下線を引く。引けた本数を、返すページの列の ruled に入れる
+function render({ chip, meta, big, lines, doc, docHead, plain = false, memo, table, ruled = false }, k) {
   const S = n => Math.round(n * k);
   const PAD = S(22), CPAD = S(16), CGAP = S(10), GAP = S(20);     // 枠の内側の余白・カードの内側の余白・カードどうしのすきま・枠どうしのすきま
   const COL = (W - 2 * M - GAP) / 2;                               // 1列の幅
@@ -150,9 +167,56 @@ function render({ chip, meta, big, lines, doc, docHead, memo, table }, k) {
   const hasDoc = doc.panels.length > 0 || (docHead && (doc.title || doc.sub));
   if (docHead && hasDoc) {
     y = section('問診のまとめ', y, S(120));
-    if (doc.title) y = para(doc.title, y, 30, true, '#111') + S(2);
-    if (doc.sub) y = para(doc.sub, y, 23, false, '#444') + S(2);
-    y += S(10);
+    if (doc.title) y = para(doc.title, y, plain ? 26 : 30, true, '#111') + S(2);
+    if (doc.sub) y = para(doc.sub, y, plain ? 22 : 23, false, '#444') + S(2);
+    y += S(plain ? 6 : 10);
+  }
+  // 詰めた形：左に見出し、右に箇条を続けた文（箇条の頭に「・」、短い見出しは太字）。見出しの色だけ、枠のときと同じ色分けを残す
+  if (plain && doc.panels.length) {
+    const LBL = S(240), TX = M + LBL, LH = S(32);
+    const widths = new Map();
+    const cw = (ch, bold) => {
+      const key = (bold ? 'b' : 'n') + ch;
+      if (!widths.has(key)) { font(22, bold); widths.set(key, ctx.measureText(ch).width); }
+      return widths.get(key);
+    };
+    // 箇条を1つの文に続け、幅で行に分ける。行は、同じ書き方の字のかたまり（{ t, x, bold, color }）の列
+    const flow = (items, mark) => {
+      const out = [[]];
+      let x = 0, cur = null;
+      const nl = () => { out.push([]); x = 0; cur = null; };
+      for (const it of items) {
+        const chars = [['・', true, mark]];
+        if (it.lead) for (const ch of it.lead + '：') chars.push([ch, true, '#111']);
+        for (const ch of it.text) chars.push([ch, false, '#222']);
+        chars.forEach(([ch, bold, color], i) => {
+          const w = cw(ch, bold);
+          if (i === 0) {          // 箇条の頭の「・」：行の途中なら少しあける。「・」だけが行の終わりに残らないようにする
+            const w2 = chars[1] ? cw(chars[1][0], chars[1][1]) : 0;
+            if (x > 0) { if (x + S(16) + w + w2 > FULL - LBL) nl(); else { x += S(16); cur = null; } }
+          } else if (i > 1 && x + w > FULL - LBL && !NO_HEAD.includes(ch)) nl();
+          if (cur && cur.bold === bold && cur.color === color) cur.t += ch;
+          else { cur = { t: ch, x, bold, color }; out[out.length - 1].push(cur); }
+          x += w;
+        });
+      }
+      return out;
+    };
+    doc.panels.forEach((p, pi) => {
+      const mark = TONES[toneOf(p.head)][1];
+      font(21, true); const head = wrap(ctx, p.head, LBL - S(18));
+      const body = flow(p.items, mark);
+      const n = Math.max(head.length, body.length);
+      if (y + Math.min(n, 2) * LH > bottom && y > M) { newPage(); y = M; }
+      for (let i = 0; i < n; i++) {
+        if (y + LH > bottom) { newPage(); y = M; }
+        if (head[i]) { font(21, true); ctx.fillStyle = mark; ctx.fillText(head[i], M, y + S(1)); }
+        for (const r of body[i] || []) { font(22, r.bold); ctx.fillStyle = r.color; ctx.fillText(r.t, TX + r.x, y); }
+        y += LH;
+      }
+      if (pi < doc.panels.length - 1) { ctx.fillStyle = '#e6e4de'; ctx.fillRect(M, y + S(4), FULL, 2); y += S(10); }
+    });
+    y += S(14);
   }
   cols = [y, y];
 
@@ -164,7 +228,7 @@ function render({ chip, meta, big, lines, doc, docHead, memo, table }, k) {
     font(23, false); const text = wrap(ctx, it.text, TW);
     return { lead, text, h: CPAD * 2 + lead.length * LH1 + text.length * LH2 };
   };
-  const queue = doc.panels.map(p => {
+  const queue = (plain ? [] : doc.panels).map(p => {
     font(28, true);
     return { head: wrap(ctx, p.head, COL - 2 * PAD - S(28)), tone: toneOf(p.head), quote: /言葉/.test(p.head), items: p.items.map(measure) };
   });
@@ -249,6 +313,9 @@ function render({ chip, meta, big, lines, doc, docHead, memo, table }, k) {
       for (const yy of ys) { ctx.moveTo(M, yy); ctx.lineTo(M + FULL, yy); }
       ctx.stroke();
     };
+    // 表がページの残りに入りきらず、1ページには収まる大きさなら、次のページから始める（表を2枚に分けない）
+    const tableH = S(60) + HEADH + cells.reduce((n, c) => n + c.h, 0);
+    if (y > M && y + tableH > bottom && M + tableH <= bottom) { newPage(); y = M; }
     y = section('使ったツボ', y + (y > M ? S(6) : 0), HEADH + (cells[0] ? cells[0].h : S(60)));
     if (!cells.length) { font(24, false); ctx.fillStyle = '#666'; ctx.fillText('ツボの記録はありません。', M, y); y += S(40); }
     else {
@@ -278,7 +345,21 @@ function render({ chip, meta, big, lines, doc, docHead, memo, table }, k) {
       ys.pop(); grid(top, y, ys);
       y += S(12);
     }
-    if (table.legend) { font(19, false); ctx.fillStyle = '#666'; for (const l of wrap(ctx, table.legend, FULL)) { if (y + S(28) > bottom) break; ctx.fillText(l, M, y); y += S(28); } }
+    if (table.legend) {       // 表の下の説明。入らなければ次のページへ（1枚に収めるときは、倍率を下げてやり直すことになる）
+      font(19, false);
+      for (const l of wrap(ctx, table.legend, FULL)) {
+        if (y + S(28) > bottom + S(20)) { newPage(); y = M; font(19, false); }
+        ctx.fillStyle = '#666'; ctx.fillText(l, M, y); y += S(28);
+      }
+    }
+  }
+  // 手書き用の下線：最後のページの、残りいっぱいに引く（2枚以上のときは、ページの番号の上まで）
+  pages.ruled = 0;
+  if (ruled) {
+    const end = pages.length > 1 ? H - M - 44 : H - M;
+    ctx.strokeStyle = '#c2c2c2'; ctx.lineWidth = 1.5; ctx.beginPath();
+    for (let ly = y + 14 + RULE; ly <= end; ly += RULE) { ctx.moveTo(M, ly); ctx.lineTo(W - M, ly); pages.ruled++; }
+    ctx.stroke();
   }
   return pages;
 }
