@@ -6,7 +6,7 @@ import { firebaseConfig } from './config.js';
 import * as ms from './monshin.js';
 import { makePdf, makeDayPdf } from './pdf.js';
 
-const VERSION = '1.22';
+const VERSION = '1.23';
 // 最初から入れておく症状（問診票のチェック項目）。「リスト」でいつでも足せる・消せる
 const SEED_SYMPTOMS = ['肩こり', '首のこり', '頭痛', 'めまい', 'ほてり', '目の疲れ', '動悸', '息切れ', '鼻づまり', '倦怠感', '背中の痛み', '腕の痛み', '腰痛', '胃痛', '腹痛', '便秘', '下痢', '生理痛', '股関節痛', '膝痛', '足の痛み', '足のむくみ', '足の痺れ', '冷え性', '不眠'];
 const SIDES = [{ v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'B', label: '両' }, { v: '', label: '中' }];
@@ -378,17 +378,23 @@ function viewPatient(id) {
     patientTalkCard(vs),
     patientTsuboCard(vs),
     h('h2', null, `これまでの記録（${vs.length}回）`),
-    vs.length ? h('ul', { class: 'list' }, vs.map((v, i) => h('li', null, h('button', { class: 'item', onclick: () => go('#/v/' + v.id) },
-      h('span', { class: 'ttl' }, fmtDate(v.date), h('small', null, `${i + 1}回目` + (db.staff.has(v.staffId) ? `・担当 ${staffName(v.staffId)}` : '')), v.symptoms.map(s => h('span', { class: 'tag' }, symptomName(s))),
-        v.talk ? h('span', { class: 'tag talk' }, '問診') : ms.hasClips(v.id) ? h('span', { class: 'tag talk' }, '未処理の録音') : null),
-      h('span', { class: 'marks' }, v.rows.length ? v.rows.map(r => h('span', null, tsuboName(r.tsuboId), sideLabel(r.side) === '中' ? '' : ' ' + sideLabel(r.side), r.pio ? [' ', h('span', { class: 'pio-mark', title: 'パイオネックス（置き鍼）' }, 'パ')] : '', r.effect != null ? [' ', h('b', null, effectMark(r.effect))] : '')) : h('span', { class: 'sub' }, 'ツボの記録なし')),
-      v.memo ? h('span', { class: 'sub' }, v.memo) : null))).reverse())
+    vs.length ? h('ul', { class: 'list' }, vs.map((v, i) => visitItem(v, i + 1)).reverse())
       : h('p', { class: 'empty' }, 'まだ記録がありません。'),
   ];
 }
+// 来院の記録の一覧の1行：日付・何回目・担当者・症状、使ったツボ（側・パ・効果）、メモ。押すと、その日の記録を開く。
+// 患者の画面の「これまでの記録」と、来院の記録の下の「前回までの記録」で使う。n：何回目
+const visitItem = (v, n) => h('li', null, h('button', { class: 'item', onclick: () => go('#/v/' + v.id) },
+  h('span', { class: 'ttl' }, fmtDate(v.date), h('small', null, `${n}回目` + (db.staff.has(v.staffId) ? `・担当 ${staffName(v.staffId)}` : '')), v.symptoms.map(s => h('span', { class: 'tag' }, symptomName(s))),
+    v.talk ? h('span', { class: 'tag talk' }, '問診') : ms.hasClips(v.id) ? h('span', { class: 'tag talk' }, '未処理の録音') : null),
+  h('span', { class: 'marks' }, v.rows.length ? v.rows.map(r => h('span', null, tsuboName(r.tsuboId), sideLabel(r.side) === '中' ? '' : ' ' + sideLabel(r.side), r.pio ? [' ', h('span', { class: 'pio-mark', title: 'パイオネックス（置き鍼）' }, 'パ')] : '', r.effect != null ? [' ', h('b', null, effectMark(r.effect))] : '')) : h('span', { class: 'sub' }, 'ツボの記録なし')),
+  v.memo ? h('span', { class: 'sub' }, v.memo) : null));
 // 患者の画面の「使ったツボ」の並べ方・症状のしぼり込み・すべて見るか（ほかの患者を開くと初めに戻す）
 const pv = { id: null, sort: 'good', sym: null, all: false };
 const pvTalkOpen = new Set();      // 患者の画面で開いている、前の問診のまとめ（来院の id）。描き直しても閉じないように
+// 来院の記録の下の「前回までの記録」を、すべて出しているか（ほかの来院を開くと、近い3回分だけに戻す）
+const vvPast = { id: null, all: false };
+const PAST = 3;
 // 項目名（小さく薄い字）と中身を縦に並べる
 const infoItem = (label, ...body) => h('div', null, h('div', { class: 'sub' }, label), h('div', null, ...body));
 function patientInfoCard(p, vs) {
@@ -450,6 +456,9 @@ function viewVisit(id) {
   const vs = visitsOf(v.patientId);
   const n = vs.findIndex(x => x.id === v.id) + 1;
   const prev = vs[n - 2];
+  // この来院より前の記録（新しい順）。施術のときに、前回・前々回に使ったツボを見られるように、下のほうに並べる
+  const past = vs.slice(0, n - 1).map((x, i) => ({ x, n: i + 1 })).reverse();
+  if (vvPast.id !== v.id) Object.assign(vvPast, { id: v.id, all: false });
   const save = () => put('visits', v);
   const saveSoon = debounce(save, 500);
   const change = async () => { await save(); render(); };
@@ -507,6 +516,11 @@ function viewVisit(id) {
     h('div', { class: 'card' },
       h('h2', null, 'メモ'),
       h('textarea', { value: v.memo || '', placeholder: '気づいたこと（手書きのメモは GoodNotes へ）', oninput: e => { v.memo = e.target.value; saveSoon(); }, onchange: e => { v.memo = e.target.value; save(); } })),
+    past.length ? [
+      h('h2', null, `前回までの記録（${past.length}回）`),
+      h('ul', { class: 'list' }, (vvPast.all ? past : past.slice(0, PAST)).map(({ x, n }) => visitItem(x, n))),
+      past.length > PAST ? h('button', { class: 'btn', onclick: () => { vvPast.all = !vvPast.all; render(); } }, vvPast.all ? `近い${PAST}回分だけにする` : `すべて見る（${past.length}回）`) : null,
+    ] : null,
     h('div', { class: 'card' },
       h('h2', null, '今日の記録を PDF にする'),
       h('p', { class: 'sub' }, '問診のまとめ・メモ・使ったツボを、1枚の PDF にします（下の空いたところには、手書き用の下線が入ります）。GoodNotes で、その患者さんのノートに足していくと、続けて見られます。'),
