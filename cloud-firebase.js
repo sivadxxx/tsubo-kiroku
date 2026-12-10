@@ -43,6 +43,9 @@ export async function createCloud(config) {
       onError),
     // 1件の書き込み・削除（電波がないときは端末にたまり、つながったときに送られる）
     set: (uid, kind, obj) => F.setDoc(ref(uid, kind, obj.id), clean(obj)),
+    // 1件のうち、変わった項目だけを書き込む（fields：書き込む項目。gone：消す項目の名前）。ほかの項目には、さわらない。
+    // 別の端末が同じ1件の別の項目を書いていても、上書きしない。クラウドにその1件が無いときは失敗する
+    update: (uid, kind, id, fields, gone = []) => F.updateDoc(ref(uid, kind, id), { ...clean(fields), ...Object.fromEntries(gone.map(k => [k, F.deleteField()])) }),
     remove: (uid, kind, id) => F.deleteDoc(ref(uid, kind, id)),
     // まとめて書き込み、クラウドに届いたことを確かめてから戻る
     async commit(uid, ops) {

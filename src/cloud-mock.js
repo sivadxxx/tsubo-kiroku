@@ -41,6 +41,13 @@ export async function createCloud() {
       write(uid, u => { u[kind] = u[kind] || {}; u[kind][obj.id] = JSON.parse(JSON.stringify(obj)); });
       later(() => notify(uid, kind, [{ type: had ? 'modified' : 'added', id: obj.id, data: obj, local: true }]));
     },
+    async update(uid, kind, id, fields, gone = []) {
+      if (deny(uid)) throw err('permission-denied');
+      if (!docs(load(), uid, kind)[id]) throw err('not-found');
+      let now;
+      write(uid, u => { now = u[kind][id] = { ...u[kind][id], ...JSON.parse(JSON.stringify(fields)) }; for (const k of gone) delete now[k]; });
+      later(() => notify(uid, kind, [{ type: 'modified', id, data: now, local: true }]));
+    },
     async remove(uid, kind, id) {
       if (deny(uid)) throw err('permission-denied');
       write(uid, u => { if (u[kind]) delete u[kind][id]; });

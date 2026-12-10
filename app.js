@@ -6,7 +6,7 @@ import { firebaseConfig } from './config.js';
 import * as ms from './monshin.js';
 import { makePdf, makeDayPdf } from './pdf.js';
 
-const VERSION = '1.23';
+const VERSION = '1.24';
 // 最初から入れておく症状（問診票のチェック項目）。「リスト」でいつでも足せる・消せる
 const SEED_SYMPTOMS = ['肩こり', '首のこり', '頭痛', 'めまい', 'ほてり', '目の疲れ', '動悸', '息切れ', '鼻づまり', '倦怠感', '背中の痛み', '腕の痛み', '腰痛', '胃痛', '腹痛', '便秘', '下痢', '生理痛', '股関節痛', '膝痛', '足の痛み', '足のむくみ', '足の痺れ', '冷え性', '不眠'];
 const SIDES = [{ v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'B', label: '両' }, { v: '', label: '中' }];
@@ -479,20 +479,24 @@ function viewVisit(id) {
   for (const x of db.visits.values()) for (const r of x.rows) if (r.aim) aims.set(r.aim, (aims.get(r.aim) || 0) + 1);
   const aimList = h('datalist', { id: 'aims' }, [...aims].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([a]) => h('option', { value: a })));
 
+  // ほかの端末からの変化で、この行がもう無いとき（描き直しを待っているあいだ）は、何もせずに描き直す
+  const gone = r => !v.rows.includes(r) && (render(), true);
   const rowEl = (r, i) => h('div', { class: 'trow' },
     h('div', { class: 'row' },
       h('span', { class: 'num' }, i + 1),
       h('span', { class: 'nm grow' }, tsuboName(r.tsuboId)),
-      h('button', { class: 'btn side', 'aria-label': '左右を切り替える', onclick: () => { r.side = SIDES[(SIDES.findIndex(s => s.v === (r.side || '')) + 1) % SIDES.length].v; change(); } }, sideLabel(r.side)),
+      h('button', { class: 'btn side', 'aria-label': '左右を切り替える', onclick: () => { if (gone(r)) return; r.side = SIDES[(SIDES.findIndex(s => s.v === (r.side || '')) + 1) % SIDES.length].v; change(); } }, sideLabel(r.side)),
       // パ：鍼のあとに、パイオネックス（円皮鍼・置き鍼）もした。押すたびに入・切（r.pio は、したときだけ true を持つ）
-      h('button', { class: 'btn pio', 'aria-pressed': String(!!r.pio), 'aria-label': 'パイオネックス（置き鍼）', title: 'パイオネックス（置き鍼）', onclick: () => { if (r.pio) delete r.pio; else r.pio = true; change(); } }, 'パ'),
+      h('button', { class: 'btn pio', 'aria-pressed': String(!!r.pio), 'aria-label': 'パイオネックス（置き鍼）', title: 'パイオネックス（置き鍼）', onclick: () => { if (gone(r)) return; if (r.pio) delete r.pio; else r.pio = true; change(); } }, 'パ'),
       h('button', { class: 'btn icon', 'aria-label': 'このツボを消す', onclick: async () => {
+        if (gone(r)) return;
         if ((r.effect != null || r.aim || r.pio) && !await confirmDialog(`${tsuboName(r.tsuboId)} の行を消します。`, '消す', true)) return;
+        if (gone(r)) return;
         v.rows.splice(v.rows.indexOf(r), 1); change();
       } }, '×')),
-    multi ? h('select', { 'aria-label': 'どの症状に対して', onchange: e => { r.symptomId = e.target.value; save(); } }, v.symptoms.map(s => h('option', { value: s, selected: s === r.symptomId }, symptomName(s) + ' に対して'))) : null,
-    h('input', { type: 'text', list: 'aims', placeholder: 'ねらい（例：上げやすく）', value: r.aim || '', autocomplete: 'off', oninput: e => { r.aim = e.target.value; saveSoon(); }, onchange: e => { r.aim = e.target.value.trim(); save(); } }),
-    h('div', { class: 'eff', role: 'group', 'aria-label': '効果' }, EFFECTS.map(e => h('button', { class: 'btn', 'data-v': e.v, 'aria-pressed': String(r.effect === e.v), title: e.label, onclick: () => { r.effect = r.effect === e.v ? null : e.v; change(); } }, e.mark))));
+    multi ? h('select', { 'aria-label': 'どの症状に対して', onchange: e => { if (gone(r)) return; r.symptomId = e.target.value; save(); } }, v.symptoms.map(s => h('option', { value: s, selected: s === r.symptomId }, symptomName(s) + ' に対して'))) : null,
+    h('input', { type: 'text', list: 'aims', placeholder: 'ねらい（例：上げやすく）', value: r.aim || '', autocomplete: 'off', oninput: e => { if (gone(r)) return; r.aim = e.target.value; saveSoon(); }, onchange: e => { if (gone(r)) return; r.aim = e.target.value.trim(); save(); } }),
+    h('div', { class: 'eff', role: 'group', 'aria-label': '効果' }, EFFECTS.map(e => h('button', { class: 'btn', 'data-v': e.v, 'aria-pressed': String(r.effect === e.v), title: e.label, onclick: () => { if (gone(r)) return; r.effect = r.effect === e.v ? null : e.v; change(); } }, e.mark))));
 
   return [
     topbar(patientName(p), '#/p/' + v.patientId, `${n}回目`),
@@ -691,22 +695,29 @@ async function sendDayPdf(v, p, n) {
   const who = [patientName(p), db.staff.has(v.staffId) ? `担当：${staffName(v.staffId)}` : ''].filter(Boolean).join('　');
   const legend = '効果：' + EFFECTS.map(e => `${e.mark} ${e.label}`).join('　') + (rows.some(r => r.pio) ? '　／　パ：パイオネックス（置き鍼）もした' : '');
   let pdf;
+  toast('PDF を作っています…');
   try {
     pdf = await makeDayPdf({ title: '施術の記録', meta: [who], big: `${longDate(v.date)}　${n}回目`,
       lines: v.symptoms.length ? ['症状：' + v.symptoms.map(symptomName).join('、')] : [],
       summary: (v.talk && v.talk.summary) || '', memo: v.memo || '', rows, legend });
-  } catch (e) { console.error(e); toast('PDF を作れませんでした'); return; }
-  if (isMock) window.__lastPdf = pdf;         // 動作確認用
+  } catch (e) { console.error(e); toast(`PDF を作れませんでした（${e && e.name || '不明'}）`); return; }
+  donePdf(pdf);
   await saveFile(`施術記録_${v.date.replace(/-/g, '')}.pdf`, pdf.blob, 'application/pdf');
 }
 async function sendPdf(v, p, n) {
   const t = v.talk;
   if (!t || !(t.summary || '').trim()) { toast('まとめが空です'); return; }
   let pdf;
+  toast('PDF を作っています…');
   try { pdf = await makePdf({ title: '問診のまとめ', meta: [longDate(v.date), `${patientName(p)}・${n}回目`], body: t.summary }); }
-  catch (e) { console.error(e); toast('PDF を作れませんでした'); return; }
-  if (isMock) window.__lastPdf = pdf;         // 動作確認用
+  catch (e) { console.error(e); toast(`PDF を作れませんでした（${e && e.name || '不明'}）`); return; }
+  donePdf(pdf);
   await saveFile(`問診_${v.date.replace(/-/g, '')}.pdf`, pdf.blob, 'application/pdf');
+}
+// PDF ができたら、下書きに使った canvas を手放す（iPad の Safari は、canvas に使える量が少ない）。動作確認のときだけ、見られるように残す
+function donePdf(pdf) {
+  if (isMock) { window.__lastPdf = pdf; return; }
+  for (const c of pdf.canvases) c.width = c.height = 0;
 }
 function talkCard(v, p, n) {
   const key = aiKey(), job = talkJobs.get(v.id), pend = ms.pendingOf(v.id), err = talkErrs.get(v.id), note = talkNote.get(v.id);
@@ -739,7 +750,7 @@ function talkCard(v, p, n) {
 
   const t = v.talk;
   if (t) {
-    const ta = h('textarea', { class: 'talk', value: t.summary || '', 'aria-label': '問診のまとめ', oninput: e => { t.summary = e.target.value; grow(e.target); saveSoon(); }, onchange: e => { t.summary = e.target.value; save(); } });
+    const ta = h('textarea', { class: 'talk', value: t.summary || '', 'aria-label': '問診のまとめ', oninput: e => { if (v.talk) v.talk.summary = e.target.value; grow(e.target); saveSoon(); }, onchange: e => { if (v.talk) v.talk.summary = e.target.value; save(); } });
     requestAnimationFrame(() => { if (ta.isConnected) grow(ta); });
     out.push(
       h('p', { class: 'sub' }, `まとめ（${hhmm(t.at)} 作成。直すと、そのまま保存されます）`),
@@ -1173,25 +1184,38 @@ async function saveFile(name, data, type) {
   if (navigator.maxTouchPoints > 0 && navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return true; } catch (e) {
       if (e.name === 'AbortError') return false;
-      // ファイルを作るのに時間がかかり、押したことが切れてしまった：もう一度押してもらって共有の画面を出す
-      if (e.name === 'NotAllowedError') return shareLater(file);
+      // NotAllowedError：ファイルを作るのに時間がかかり、押したことが切れてしまった。もう一度押してもらって共有の画面を出す。
+      // それ以外の失敗も、だまって別の方法に切り替えず、わけを見せて、もう一度ためせるようにする（1.24 から。Safari では、ダウンロードに切り替わっても何も起きないように見えるため）
+      return shareLater(file, e.name === 'NotAllowedError' ? null : e);
     }
   }
-  const a = h('a', { href: URL.createObjectURL(file), download: name });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  download(file);
   return true;
 }
-function shareLater(file) {
+function download(file) {
+  const a = h('a', { href: URL.createObjectURL(file), download: file.name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+// 共有の画面を出せなかったわけ（画面に出す言葉）
+const shareWhy = e => (e.name === 'InvalidStateError' ? '前の共有が終わっていないようです' : e.name === 'NotAllowedError' ? '押してから時間がたちました' : `エラー：${e.name || '不明'}`);
+// ファイルができたことを知らせ、ボタンで共有の画面を出す。err：はじめに出せなかったわけ（あれば見せる）
+function shareLater(file, err) {
   return new Promise(res => {
     let ok = false;
+    const note = h('p', { style: 'color:var(--danger)', hidden: !err }, err ? `共有の画面を出せませんでした（${shareWhy(err)}）。` : '');
+    const tip = h('p', { class: 'sub', hidden: !err }, '何度ためしても出ないときは、「ファイルに保存する」を使うか、このページを読み込み直してから、もう一度お試しください。');
     const dlg = openDialog({
       title: 'ファイルができました',
-      body: h('p', null, `${file.name} ができました。下のボタンで、共有の画面を出します。`),
-      footer: [h('button', { class: 'btn', onclick: () => dlg.close() }, 'やめる'), h('button', { class: 'btn primary', onclick: async () => {
-        try { await navigator.share({ files: [file] }); ok = true; } catch (e) {}
-        dlg.close();
-      } }, '共有の画面を出す')],
+      body: [h('p', null, `${file.name} ができました。下のボタンで、共有の画面を出します。`), note, tip],
+      footer: [h('button', { class: 'btn', onclick: () => dlg.close() }, 'やめる'),
+        h('button', { class: 'btn', onclick: () => { download(file); ok = true; dlg.close(); toast('ファイルに保存しました（「ファイル」アプリの「ダウンロード」を見てください）'); } }, 'ファイルに保存する'),
+        h('button', { class: 'btn primary', onclick: async () => {
+          try { await navigator.share({ files: [file] }); ok = true; dlg.close(); } catch (e) {
+            if (e.name === 'AbortError') return;        // 共有の画面を閉じただけ：もう一度出せるように、このままにする
+            note.textContent = `共有の画面を出せませんでした（${shareWhy(e)}）。`; note.hidden = false; tip.hidden = false;
+          }
+        } }, '共有の画面を出す')],
       onClose: () => res(ok),
     });
   });
@@ -1307,12 +1331,61 @@ function syncProblem(e) { console.error(e); syncError = explain(e); toast('ク�
 // クラウドを保存先にする。書き込みは待たずに戻る（電波がないときは端末にたまり、つながったときに送られる）
 function cloudStore(me) {
   const bg = p => { p.catch(syncProblem); return Promise.resolve(); };
+  const set = (kind, obj) => { if (kind === 'visits') sentWhole(obj); return cloud.set(me, kind, obj); };
   return {
-    put: (kind, obj) => (kind === 'meta' ? localStore.put(kind, obj) : bg(cloud.set(me, kind, obj))),
+    put: (kind, obj) => (kind === 'meta' ? localStore.put(kind, obj) : bg(kind === 'visits' ? putVisit(me, obj) : cloud.set(me, kind, obj))),
     del: (kind, id) => (kind === 'meta' ? localStore.del(kind, id) : bg(cloud.remove(me, kind, id))),
-    putMany: byKind => { for (const k of Object.keys(byKind)) for (const o of byKind[k]) bg(cloud.set(me, k, o)); return Promise.resolve(); },
+    putMany: byKind => { for (const k of Object.keys(byKind)) for (const o of byKind[k]) bg(set(k, o)); return Promise.resolve(); },
     delMany: byKind => { for (const k of Object.keys(byKind)) for (const id of byKind[k]) bg(cloud.remove(me, k, id)); return Promise.resolve(); },
   };
+}
+// 来院の記録は、変わった項目だけをクラウドへ送る（1.24 から）。
+// 同じ来院を2つの画面で同時に使っても（録音は Safari、ツボの入力はホーム画面のアプリ、など）、
+// 片方が、もう片方の書いた項目（問診のまとめ・使ったツボ・メモ…）を、古い中身で上書きしないようにするため。
+//   synced：この端末が「クラウドにある」と分かっている中身（来院の id → 項目ごとの印）
+//   mine  ：この端末が送って、まだクラウドからの確かめが届いていないかもしれない項目（来院の id → 項目の名前）
+const synced = new Map(), mine = new Map();
+// 中身が同じかを見分けるための印。長いもの（文字起こしの全文など）は、長さとハッシュだけを持つ
+function sig(x) {
+  const s = JSON.stringify(x);
+  if (s.length <= 200) return s;
+  let hsh = 2166136261;
+  for (let i = 0; i < s.length; i++) hsh = Math.imul(hsh ^ s.charCodeAt(i), 16777619);
+  return `${s.length}:${hsh >>> 0}`;
+}
+const sigs = o => { const out = {}; for (const k of Object.keys(o)) if (k !== 'id' && o[k] !== undefined) out[k] = sig(o[k]); return out; };
+// 1件まるごと送ったときの覚え書き
+function sentWhole(o) { synced.set(o.id, sigs(o)); mine.set(o.id, new Set(Object.keys(o))); }
+// 前に送った（受け取った）中身とくらべて、変わった項目だけを送る。初めての来院は、まるごと送る
+function putVisit(me, o) {
+  const was = synced.get(o.id);
+  if (!was) { sentWhole(o); return cloud.set(me, 'visits', o); }
+  const now = sigs(o), fields = {}, gone = Object.keys(was).filter(k => !(k in now));
+  for (const k of Object.keys(now)) if (now[k] !== was[k]) fields[k] = o[k];
+  const m = mine.get(o.id) || new Set();
+  for (const k of [...Object.keys(fields), ...gone]) m.add(k);
+  mine.set(o.id, m); synced.set(o.id, now);
+  return Object.keys(fields).length || gone.length ? cloud.update(me, 'visits', o.id, fields, gone) : Promise.resolve();
+}
+// クラウドから届いた来院の記録を、手元のもの（db）に映す。手元のオブジェクトは取り替えず、項目ごとに書き換える
+// （開いている画面が持っているオブジェクトを、古いままにしないため）。手元が変わったら true を返す
+//   ・この端末が送ったばかりの項目（確かめがまだ）は、手元のほうが新しいので、さわらない
+//   ・手元で変えて、まだ送っていない項目も、手元を残す（次の保存で送る）
+//   ・それ以外の項目は、届いた中身にする
+function takeVisit(c) {
+  const d = c.data, o = db.visits.get(c.id);
+  if (!o) { db.visits.set(c.id, d); synced.set(c.id, sigs(d)); mine.delete(c.id); return true; }
+  const was = synced.get(c.id) || {}, got = sigs(d), m = mine.get(c.id);
+  let changed = false;
+  for (const k of new Set([...Object.keys(got), ...Object.keys(was), ...Object.keys(o)])) {
+    if (k === 'id' || (c.local && m && m.has(k))) continue;
+    const cur = o[k] === undefined ? undefined : sig(o[k]);
+    if (cur === was[k] && got[k] !== cur) { if (got[k] === undefined) delete o[k]; else o[k] = d[k]; changed = true; }
+    if (got[k] === undefined) delete was[k]; else was[k] = got[k];
+  }
+  synced.set(c.id, was);
+  if (!c.local) mine.delete(c.id);
+  return changed;
 }
 // 入力の途中や、重ねた画面を開いているあいだは描き直さない（入力が途切れないように）。あとで描き直す
 const busy = () => dragging || !!document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
@@ -1366,6 +1439,7 @@ async function enterCloud(u) {
   for (const off of unsubs) off();
   unsubs = [];
   for (const k of DATA_KINDS) db[k].clear();
+  synced.clear(); mine.clear();
   user = u; store = cloudStore(u.uid); syncError = '';
   let live = false;
   await new Promise(res => {
@@ -1374,7 +1448,8 @@ async function enterCloud(u) {
     for (const k of DATA_KINDS) unsubs.push(cloud.listen(u.uid, k, changes => {
       let remote = false;
       for (const c of changes) {
-        if (c.type === 'removed') { if (db[k].delete(c.id) && !c.local) remote = true; }
+        if (c.type === 'removed') { if (k === 'visits') { synced.delete(c.id); mine.delete(c.id); } if (db[k].delete(c.id) && !c.local) remote = true; }
+        else if (k === 'visits') { if (takeVisit(c)) remote = true; }      // 来院の記録は、項目ごとに映す
         else if (!(c.local && db[k].has(c.id))) { db[k].set(c.id, c.data); if (!c.local) remote = true; }     // この端末の書き込みは、もう db に入っている
       }
       if (!live) got(k); else if (remote) remoteChanged();
