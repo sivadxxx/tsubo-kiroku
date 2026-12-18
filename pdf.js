@@ -2,6 +2,7 @@
 // スタッフがひと目で読めるように、見出し（【…】）ごとに色分けした枠にし、箇条書きの1つずつを白いカードにして、2列に並べる。
 // 1ページずつ <canvas> に描いて JPEG にし、その画像を貼った最小限の PDF を組み立てる。
 const W = 1240, H = 1754, M = 64;                   // ページの大きさと余白（px。A4 を 150dpi ほどで描く）
+export const PAGE_W = W, PAGE_H = H;
 const FONT = '-apple-system, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif';
 const NO_HEAD = '、。，．,.）」』】〕！？!?ー・ぁぃぅぇぉっゃゅょァィゥェォッャュョ';     // 行の頭に来ないようにする文字
 // 枠の色（地の色・見出しの印の色・カードの線の色）。見出しの言葉で決める
@@ -81,8 +82,9 @@ export function makePdf({ title, meta = [], body }) {
 // 表の下の空いたところは、GoodNotes で手書きするための下線（RULE おき）で埋める。
 // できるだけ1枚にする：下線が5本以上残る倍率 → 3本以上 → 残らなくても1枚、の順にさがす（75% まで。それより小さいと読みにくい）。
 // どれでも1枚に収まらないときだけ、86% で2枚以上にする
+// extra：記録のページのあとに足すページ（PAGE_W×PAGE_H の canvas。手書きメモ）
 const RULE = 52;            // 手書き用の下線の間隔（px。およそ 9mm）
-export function makeDayPdf({ title, meta = [], big, lines = [], summary, memo, rows = [], legend = '' }) {
+export function makeDayPdf({ title, meta = [], big, lines = [], summary, memo, rows = [], legend = '', extra = [] }) {
   const doc = parseSummary(summary);
   const made = new Map();
   const at = k => {
@@ -97,7 +99,7 @@ export function makeDayPdf({ title, meta = [], big, lines = [], summary, memo, r
   }
   if (!best) best = at(0.86);
   for (const p of made.values()) if (p !== best) drop(p);
-  return finish(best);
+  return finish(extra.length ? [...best, ...extra] : best);
 }
 // 使わなかった下書きの canvas を手放す（iPad の Safari は、canvas に使える量が少ない）
 function drop(pages) { for (const c of pages) c.width = c.height = 0; }

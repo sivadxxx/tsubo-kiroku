@@ -4,16 +4,17 @@ import { EFFECTS, effectMark, flatten, aggregate, sortAgg } from './stats.js';
 import { createCloud, explain } from './cloud-firebase.js';
 import { firebaseConfig } from './config.js';
 import * as ms from './monshin.js';
-import { makePdf, makeDayPdf } from './pdf.js';
+import { makePdf, makeDayPdf, PAGE_W, PAGE_H } from './pdf.js';
+import * as tg from './tegaki.js';
 
-const VERSION = '1.24';
+const VERSION = '1.25';
 // 最初から入れておく症状（問診票のチェック項目）。「リスト」でいつでも足せる・消せる
 const SEED_SYMPTOMS = ['肩こり', '首のこり', '頭痛', 'めまい', 'ほてり', '目の疲れ', '動悸', '息切れ', '鼻づまり', '倦怠感', '背中の痛み', '腕の痛み', '腰痛', '胃痛', '腹痛', '便秘', '下痢', '生理痛', '股関節痛', '膝痛', '足の痛み', '足のむくみ', '足の痺れ', '冷え性', '不眠'];
 const SIDES = [{ v: 'L', label: 'L' }, { v: 'R', label: 'R' }, { v: 'B', label: '両' }, { v: '', label: '中' }];
 const sideLabel = v => (SIDES.find(s => s.v === (v || '')) || SIDES[3]).label;
 
 let store;                 // いまの保存先。ログインしていないときは端末の中、ログイン中はクラウド
-const db = { patients: new Map(), visits: new Map(), tsubo: new Map(), symptoms: new Map(), places: new Map(), staff: new Map(), meta: new Map() };
+const db = { patients: new Map(), visits: new Map(), tsubo: new Map(), symptoms: new Map(), places: new Map(), staff: new Map(), sketches: new Map(), meta: new Map() };
 
 /* ---------- 小さな道具 ---------- */
 const $ = s => document.querySelector(s);
@@ -99,8 +100,18 @@ const curPlace = () => db.places.get(metaGet('place')) || places()[0];
 function fixRows(v) {
   for (const r of v.rows) if (!v.symptoms.includes(r.symptomId)) r.symptomId = v.symptoms[0] || null;
 }
-// 問診の記録（talk）がある・録音中・まだ文字にしていない録音がある来院は、空ではない（自動で消さない）
-const isEmptyVisit = v => v.rows.length === 0 && !(v.memo || '').trim() && !v.talk && !ms.isRecording(v.id) && !ms.hasClips(v.id) && !talkJobs.has(v.id);
+// 手書きメモ：来院ごとのページ（線のないページは数えない）。n（来院の中のページの順）で並べる
+const allSketchesOf = vid => [...db.sketches.values()].filter(s => s.visitId === vid);
+const sketchesOf = vid => allSketchesOf(vid).filter(tg.hasInk).sort((a, b) => (a.n || 0) - (b.n || 0) || (a.id < b.id ? -1 : 1));
+// 来院の記録を消すときに、その来院の手書きメモも消す
+async function dropSketches(visitIds) {
+  const ids = [...db.sketches.values()].filter(s => visitIds.includes(s.visitId)).map(s => s.id);
+  if (!ids.length) return;
+  try { await store.delMany({ sketches: ids }); } catch (e) { console.error(e); }
+  for (const id of ids) db.sketches.delete(id);
+}
+// 問診の記録（talk）がある・録音中・まだ文字にしていない録音がある・手書きメモがある来院は、空ではない（自動で消さない）
+const isEmptyVisit = v => v.rows.length === 0 && !(v.memo || '').trim() && !v.talk && !ms.isRecording(v.id) && !ms.hasClips(v.id) && !talkJobs.has(v.id) && !sketchesOf(v.id).length;
 
 /* ---------- 重ねて出す画面 ---------- */
 function openDialog({ title, body, footer, full, onClose }) {
@@ -220,7 +231,7 @@ async function render() {
   }
   // 何も入れずに閉じた来院の記録は残さない
   const left = lastRoute.startsWith('v/') && lastRoute !== r.key ? db.visits.get(lastRoute.slice(2)) : null;
-  if (left && isEmptyVisit(left)) await del('visits', left.id);
+  if (left && isEmptyVisit(left)) { await dropSketches([left.id]); await del('visits', left.id); }
   const y = r.key === lastRoute ? window.scrollY : 0;
   const views = { patients: viewPatients, p: viewPatient, v: viewVisit, stats: viewStats, lists: viewLists, settings: viewSettings };
   const view = views[r.name] || viewPatients;
@@ -313,7 +324,9 @@ function editPatient(p) {
       isNew ? null : h('button', { class: 'btn danger small', style: 'align-self:flex-start', onclick: async () => {
         const n = visitsOf(p.id).length;
         if (!await confirmDialog(`${patientName(p)} を削除します。${n ? `\nこの患者の記録 ${n} 回分も消え、元に戻せません。` : ''}`, '削除する', true)) return;
-        try { await store.delMany({ patients: [p.id], visits: visitsOf(p.id).map(v => v.id) }); } catch (e) { console.error(e); toast('削除できませんでした'); return; }
+        const vids = visitsOf(p.id).map(v => v.id), sids = [...db.sketches.values()].filter(s => vids.includes(s.visitId)).map(s => s.id);
+        try { await store.delMany({ patients: [p.id], visits: vids, sketches: sids }); } catch (e) { console.error(e); toast('削除できませんでした'); return; }
+        for (const id of sids) db.sketches.delete(id);
         for (const v of visitsOf(p.id)) { await dropClips(v.id); db.visits.delete(v.id); }
         db.patients.delete(p.id);
         removed = true; dlg.close();
@@ -376,6 +389,7 @@ function viewPatient(id) {
     h('button', { class: 'btn primary big', onclick: start }, vs.some(x => x.date === today()) ? '今日の記録を開く' : '＋ 今日の施術を記録'),
     patientInfoCard(p, vs),
     patientTalkCard(vs),
+    patientTegakiCard(vs),
     patientTsuboCard(vs),
     h('h2', null, `これまでの記録（${vs.length}回）`),
     vs.length ? h('ul', { class: 'list' }, vs.map((v, i) => visitItem(v, i + 1)).reverse())
@@ -386,12 +400,14 @@ function viewPatient(id) {
 // 患者の画面の「これまでの記録」と、来院の記録の下の「前回までの記録」で使う。n：何回目
 const visitItem = (v, n) => h('li', null, h('button', { class: 'item', onclick: () => go('#/v/' + v.id) },
   h('span', { class: 'ttl' }, fmtDate(v.date), h('small', null, `${n}回目` + (db.staff.has(v.staffId) ? `・担当 ${staffName(v.staffId)}` : '')), v.symptoms.map(s => h('span', { class: 'tag' }, symptomName(s))),
-    v.talk ? h('span', { class: 'tag talk' }, '問診') : ms.hasClips(v.id) ? h('span', { class: 'tag talk' }, '未処理の録音') : null),
+    v.talk ? h('span', { class: 'tag talk' }, '問診') : ms.hasClips(v.id) ? h('span', { class: 'tag talk' }, '未処理の録音') : null,
+    sketchesOf(v.id).length ? h('span', { class: 'tag talk' }, '手書き') : null),
   h('span', { class: 'marks' }, v.rows.length ? v.rows.map(r => h('span', null, tsuboName(r.tsuboId), sideLabel(r.side) === '中' ? '' : ' ' + sideLabel(r.side), r.pio ? [' ', h('span', { class: 'pio-mark', title: 'パイオネックス（置き鍼）' }, 'パ')] : '', r.effect != null ? [' ', h('b', null, effectMark(r.effect))] : '')) : h('span', { class: 'sub' }, 'ツボの記録なし')),
   v.memo ? h('span', { class: 'sub' }, v.memo) : null));
 // 患者の画面の「使ったツボ」の並べ方・症状のしぼり込み・すべて見るか（ほかの患者を開くと初めに戻す）
 const pv = { id: null, sort: 'good', sym: null, all: false };
 const pvTalkOpen = new Set();      // 患者の画面で開いている、前の問診のまとめ（来院の id）。描き直しても閉じないように
+const pvTegakiOpen = new Set();    // 患者の画面で開いている、前の手書きメモ（来院の id）
 // 来院の記録の下の「前回までの記録」を、すべて出しているか（ほかの来院を開くと、近い3回分だけに戻す）
 const vvPast = { id: null, all: false };
 const PAST = 3;
@@ -424,6 +440,37 @@ function patientTalkCard(vs) {
     body(top),
     older.map(x => h('details', { class: 'talk-all', open: pvTalkOpen.has(x.v.id), ontoggle: e => { if (e.target.open) pvTalkOpen.add(x.v.id); else pvTalkOpen.delete(x.v.id); } },
       h('summary', null, title(x)), body(x), openBtn(x))));
+}
+// 手書きメモの小さな見本の列。押すと、onOpen(ページの番号) を呼ぶ
+const TH_W = 84;
+const tegakiThumbs = (pages, onOpen) => h('div', { class: 'tg-thumbs' }, pages.map((s, i) =>
+  h('button', { type: 'button', class: 'tg-thumb', 'aria-label': `手書きメモ ${i + 1}ページ目をひらく`, onclick: () => onOpen(i) }, tg.thumb(s, TH_W))));
+// 手書きメモ：いちばん新しい来院のものを開いて、それより前のものは閉じて並べる。見本を押すと、大きく見られる（書き直すのは来院の記録から）
+function patientTegakiCard(vs) {
+  const list = vs.map((v, i) => ({ v, n: i + 1, pages: sketchesOf(v.id) })).filter(x => x.pages.length).reverse();
+  const title = x => `${fmtDate(x.v.date)}・${x.n}回目`;
+  const openBtn = x => h('button', { class: 'btn', onclick: () => go('#/v/' + x.v.id) }, 'この日の記録をひらく');
+  const body = x => tegakiThumbs(x.pages, i => tg.openViewer({ pages: x.pages, start: i, title: title(x) }));
+  if (!list.length) return h('div', { class: 'card' }, h('h2', null, '手書きメモ'), h('p', { class: 'sub' }, '来院の記録の「手書きで書く」で書くと、ここに出ます。'));
+  const [top, ...older] = list;
+  return h('div', { class: 'card' },
+    h('h2', null, '手書きメモ'),
+    h('div', { class: 'row wrap', style: 'justify-content:space-between' }, h('b', null, title(top)), openBtn(top)),
+    body(top),
+    older.map(x => h('details', { class: 'talk-all', open: pvTegakiOpen.has(x.v.id), ontoggle: e => { if (e.target.open) pvTegakiOpen.add(x.v.id); else pvTegakiOpen.delete(x.v.id); } },
+      h('summary', null, title(x)), body(x), openBtn(x))));
+}
+// 来院の手書きメモを書く画面を開く。at：開くページの番号（省くと最後のページ。まだなければ新しい1ページ目）
+function writeTegaki(v, at) {
+  tg.openEditor({
+    pages: sketchesOf(v.id), start: at,
+    make: n => ({ id: uid(), visitId: v.id, patientId: v.patientId, n, strokes: [] }),
+    put: s => put('sketches', s),
+    remove: s => del('sketches', s.id),
+    meta: { get: metaGet, set: metaSet },
+    confirm: confirmDialog,
+    onClose: () => render(),
+  });
 }
 // 使ったツボ：この患者の来院だけで集計する。行の書き方は、統計の「症状ごとの効いたツボ」とそろえる
 function patientTsuboCard(vs) {
@@ -463,6 +510,7 @@ function viewVisit(id) {
   const saveSoon = debounce(save, 500);
   const change = async () => { await save(); render(); };
   const multi = v.symptoms.length >= 2;
+  const sketches = sketchesOf(v.id);
   // 担当者：この場所で使える人を「リスト」の順に。いまは使わない人・ほかの場所の人でも、この記録に入っていれば出す
   const staffList = activeStaff(p ? placeOf(p) : null);
   if (db.staff.has(v.staffId) && !staffList.some(s => s.id === v.staffId)) staffList.push(db.staff.get(v.staffId));
@@ -519,7 +567,10 @@ function viewVisit(id) {
       v.rows.length ? h('p', { class: 'sub' }, '「パ」：鍼のあとに、パイオネックス（置き鍼）もしたときに押します。') : null),
     h('div', { class: 'card' },
       h('h2', null, 'メモ'),
-      h('textarea', { value: v.memo || '', placeholder: '気づいたこと（手書きのメモは GoodNotes へ）', oninput: e => { v.memo = e.target.value; saveSoon(); }, onchange: e => { v.memo = e.target.value; save(); } })),
+      h('textarea', { value: v.memo || '', placeholder: '気づいたこと', oninput: e => { v.memo = e.target.value; saveSoon(); }, onchange: e => { v.memo = e.target.value; save(); } }),
+      h('h2', null, '手書きメモ'),
+      sketches.length ? tegakiThumbs(sketches, i => writeTegaki(v, i)) : null,
+      h('button', { class: 'btn', style: 'align-self:flex-start', onclick: () => writeTegaki(v) }, '手書きで書く')),
     past.length ? [
       h('h2', null, `前回までの記録（${past.length}回）`),
       h('ul', { class: 'list' }, (vvPast.all ? past : past.slice(0, PAST)).map(({ x, n }) => visitItem(x, n))),
@@ -527,14 +578,15 @@ function viewVisit(id) {
     ] : null,
     h('div', { class: 'card' },
       h('h2', null, '今日の記録を PDF にする'),
-      h('p', { class: 'sub' }, '問診のまとめ・メモ・使ったツボを、1枚の PDF にします（下の空いたところには、手書き用の下線が入ります）。GoodNotes で、その患者さんのノートに足していくと、続けて見られます。'),
+      h('p', { class: 'sub' }, '問診のまとめ・メモ・使ったツボを、1枚の PDF にします（下の空いたところには、手書き用の下線が入ります）。手書きメモがあれば、そのあとに1ページずつ付きます。GoodNotes で、その患者さんのノートに足していくと、続けて見られます。'),
       h('button', { class: 'btn primary', onclick: async () => {
-        if (!v.rows.length && !(v.memo || '').trim() && !(v.talk && (v.talk.summary || '').trim())) { toast('まだ記録がありません'); return; }
+        if (!v.rows.length && !(v.memo || '').trim() && !(v.talk && (v.talk.summary || '').trim()) && !sketchesOf(v.id).length) { toast('まだ記録がありません'); return; }
         await save(); sendDayPdf(v, p, n);
       } }, '今日の記録を GoodNotes へ送る')),
     h('button', { class: 'btn danger small', style: 'align-self:flex-start', onclick: async () => {
       if (!await confirmDialog(`${fmtDate(v.date)} の記録を削除します。元に戻せません。`, '削除する', true)) return;
       await dropClips(v.id);
+      await dropSketches([v.id]);
       await del('visits', v.id); go('#/p/' + v.patientId);
     } }, 'この日の記録を削除'),
     aimList,
@@ -699,7 +751,8 @@ async function sendDayPdf(v, p, n) {
   try {
     pdf = await makeDayPdf({ title: '施術の記録', meta: [who], big: `${longDate(v.date)}　${n}回目`,
       lines: v.symptoms.length ? ['症状：' + v.symptoms.map(symptomName).join('、')] : [],
-      summary: (v.talk && v.talk.summary) || '', memo: v.memo || '', rows, legend });
+      summary: (v.talk && v.talk.summary) || '', memo: v.memo || '', rows, legend,
+      extra: sketchesOf(v.id).map(s => tg.pageCanvas(s, PAGE_W, PAGE_H)) });      // 手書きメモは、記録のあとに1ページずつ
   } catch (e) { console.error(e); toast(`PDF を作れませんでした（${e && e.name || '不明'}）`); return; }
   donePdf(pdf);
   await saveFile(`施術記録_${v.date.replace(/-/g, '')}.pdf`, pdf.blob, 'application/pdf');
@@ -1240,7 +1293,7 @@ function viewSettings() {
     try { data = JSON.parse(await f.text()); if (data.app !== 'tsubo-kiroku') throw new Error('format'); } catch (err) { toast('ツボ記録の控えファイルではないようです'); return; }
     const kinds = DATA_KINDS;
     const count = k => (Array.isArray(data[k]) ? data[k].length : 0);
-    if (!await confirmDialog(`控えを読み込みます。\n患者 ${count('patients')}人・来院 ${count('visits')}回・ツボ ${count('tsubo')}個・症状 ${count('symptoms')}個${count('staff') ? `・担当者 ${count('staff')}人` : ''}\n\nいまの記録は残したまま足します。同じ記録がある場合は、控えの内容で上書きします。`, '読み込む')) return;
+    if (!await confirmDialog(`控えを読み込みます。\n患者 ${count('patients')}人・来院 ${count('visits')}回・ツボ ${count('tsubo')}個・症状 ${count('symptoms')}個${count('staff') ? `・担当者 ${count('staff')}人` : ''}${count('sketches') ? `・手書きメモ ${count('sketches')}ページ` : ''}\n\nいまの記録は残したまま足します。同じ記録がある場合は、控えの内容で上書きします。`, '読み込む')) return;
     const byKind = {};
     for (const k of kinds) byKind[k] = (Array.isArray(data[k]) ? data[k] : []).filter(o => o && typeof o.id === 'string');
     try { await store.putMany(byKind); } catch (err) { console.error(err); toast('読み込めませんでした'); return; }
@@ -1320,7 +1373,8 @@ function aiCard() {
 
 /* ---------- 同期（クラウド） ---------- */
 // ログインすると、記録の置き場所が「端末の中」から「クラウド」に変わる。端末ごとの設定（いま開いている場所・控えの日付など）は端末に残す。
-const DATA_KINDS = ['places', 'patients', 'visits', 'tsubo', 'symptoms', 'staff'];
+// 手書きメモ（sketches）も、同期・控え・ログインしたときのまとめに入る（名前がないので、まとめるときに名前で寄せることはしない）
+const DATA_KINDS = ['places', 'patients', 'visits', 'tsubo', 'symptoms', 'staff', 'sketches'];
 const isLocalhost = ['localhost', '127.0.0.1'].includes(location.hostname);
 let localStore, cloud = null, cloudFailed = false, user = null, syncError = '', needRender = false, unsubs = [];
 async function loadCloud() {

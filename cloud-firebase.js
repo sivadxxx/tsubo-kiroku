@@ -7,6 +7,7 @@
 //   kiroku/{本人のID}/tsubo/{id}     ツボのリスト
 //   kiroku/{本人のID}/symptoms/{id}  症状のリスト
 //   kiroku/{本人のID}/staff/{id}     担当者のリスト
+//   kiroku/{本人のID}/sketches/{id}  手書きメモ（1ページ＝1件。来院の id を持つ）
 // 読み書きできるのは、ツボマップ3D の管理者（owner）本人のログインだけ。Firebase 側のルールで守る（ツボマップ3D と同じ Firebase なので、ルールは1つ。README を参照）。
 export const SDK_VERSION = '12.15.0';
 const BASE = `https://www.gstatic.com/firebasejs/${SDK_VERSION}/`;
@@ -47,13 +48,18 @@ export async function createCloud(config) {
     // 別の端末が同じ1件の別の項目を書いていても、上書きしない。クラウドにその1件が無いときは失敗する
     update: (uid, kind, id, fields, gone = []) => F.updateDoc(ref(uid, kind, id), { ...clean(fields), ...Object.fromEntries(gone.map(k => [k, F.deleteField()])) }),
     remove: (uid, kind, id) => F.deleteDoc(ref(uid, kind, id)),
-    // まとめて書き込み、クラウドに届いたことを確かめてから戻る
+    // まとめて書き込み、クラウドに届いたことを確かめてから戻る。
+    // 1回に送れる量には限り（件数 500・大きさ 10MB）があるので、400件か 4MB ほどで区切る（手書きメモは1件が大きいことがある）
     async commit(uid, ops) {
-      for (let i = 0; i < ops.length; i += 400) {
-        const b = F.writeBatch(db);
-        for (const { kind, obj } of ops.slice(i, i + 400)) b.set(ref(uid, kind, obj.id), clean(obj));
-        await within(b.commit(), 60000);
+      let b = null, n = 0, size = 0;
+      const send = async () => { if (b) await within(b.commit(), 60000); b = null; n = 0; size = 0; };
+      for (const { kind, obj } of ops) {
+        const o = clean(obj), len = JSON.stringify(o).length;
+        if (b && (n >= 400 || size + len > 4e6)) await send();
+        if (!b) b = F.writeBatch(db);
+        b.set(ref(uid, kind, obj.id), o); n++; size += len;
       }
+      await send();
     },
     // クラウドにある内容を、（端末の写しではなく）クラウドから直接読む
     fetch: async (uid, kind) => (await within(F.getDocsFromServer(col(uid, kind)), 30000)).docs.map(d => ({ ...d.data(), id: d.id })),
